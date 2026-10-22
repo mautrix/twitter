@@ -801,11 +801,13 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 		}
 		if e.IsAuth {
 			log.Warn().Err(e.Error).Msg("Authentication error during polling")
-			go tc.Disconnect()
 		} else if e.Error != nil {
 			log.Warn().Err(e.Error).Msg("Polling error")
 		}
 		tc.notePollingRuntime(e)
+		if errors.Is(e.Error, twittermeow.ErrCouldNotAuthenticate) {
+			go tc.Disconnect()
+		}
 		return !e.IsAuth
 	default:
 		// For other event types, let them through
