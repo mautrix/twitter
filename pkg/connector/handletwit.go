@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -29,6 +30,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
@@ -759,11 +761,13 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 	case *types.PollingError:
 		if e.IsAuth {
 			log.Warn().Err(e.Error).Msg("Authentication error during polling")
-			go tc.Disconnect()
 		} else if e.Error != nil {
 			log.Warn().Err(e.Error).Msg("Polling error")
 		}
 		tc.notePollingRuntime(e)
+		if errors.Is(e.Error, twittermeow.ErrCouldNotAuthenticate) {
+			go tc.Disconnect()
+		}
 		return !e.IsAuth
 	default:
 		// For other event types, let them through
