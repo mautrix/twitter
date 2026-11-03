@@ -69,7 +69,6 @@ type TwitterClient struct {
 	runtimeStarted bool
 	pollingLink    runtimeLink
 	xchatLink      runtimeLink
-	runtimeSend    func(status.BridgeState)
 }
 
 var _ bridgev2.NetworkAPI = (*TwitterClient)(nil)
@@ -130,19 +129,6 @@ const (
 	sessionMaxTimeSinceInit = 48 * time.Hour
 )
 
-func isXChatAuthError(err error) bool {
-	var apiErrors *twittermeow.TwitterErrors
-	if !errors.As(err, &apiErrors) {
-		return false
-	}
-	for _, apiError := range apiErrors.Errors {
-		if apiError.Code == 32 {
-			return true
-		}
-	}
-	return false
-}
-
 func (tc *TwitterClient) Connect(ctx context.Context) {
 	// Bridge startup waits for every NetworkAPI.Connect call, while inbox import may take minutes.
 	tc.startConnect(ctx, tc.connect)
@@ -189,9 +175,6 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	}
 	tc.xchatInboxSyncLock.Unlock()
 	runtimeGen := tc.resetRuntimeSession()
-	if tc.client != nil {
-		tc.client.SetXChatRuntimeGen(runtimeGen)
-	}
 	log := zerolog.Ctx(ctx)
 
 	if tc.client == nil {
@@ -201,6 +184,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		})
 		return
 	}
+	tc.client.SetXChatRuntimeGen(runtimeGen)
 
 	tc.userLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	for retryDelay := 5 * time.Second; ; retryDelay = min(retryDelay*2, 5*time.Minute) {
@@ -269,7 +253,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 					tc.client.GetSession().PollingCursor = meta.Session.PollingCursor
 				}
 				if restricted {
-					tc.noteXChatRuntime(runtimeGen, twittermeow.XChatSocketConnected, nil)
+					tc.clearRestrictedState(runtimeGen)
 				}
 				break
 			}
@@ -283,11 +267,11 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 					Msg("Messages page returned a Cloudflare challenge, connecting with expired cached session")
 				tc.client.SetSession(meta.Session)
 				if restricted {
-					tc.noteXChatRuntime(runtimeGen, twittermeow.XChatSocketConnected, nil)
+					tc.clearRestrictedState(runtimeGen)
 				}
 				break
 			}
-			if errors.Is(err, twittermeow.ErrCouldNotAuthenticate) || isXChatAuthError(err) {
+			if errors.Is(err, twittermeow.ErrCouldNotAuthenticate) {
 				log.Err(err).Msg("Failed to load messages page")
 				tc.noteXChatRuntime(runtimeGen, twittermeow.XChatSocketBadCredentials, err)
 				return
@@ -427,14 +411,14 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		})
 		if err == nil {
 			if inboxRestricted {
-				tc.noteXChatRuntime(runtimeGen, twittermeow.XChatSocketConnected, nil)
+				tc.clearRestrictedState(runtimeGen)
 			}
 			break
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, twittermeow.ErrCouldNotAuthenticate) || isXChatAuthError(err) {
+		if errors.Is(err, twittermeow.ErrCouldNotAuthenticate) {
 			fetchLog.Err(err).Msg("XChat inbox sync authentication failed")
 			tc.noteXChatRuntime(runtimeGen, twittermeow.XChatSocketBadCredentials, err)
 			return

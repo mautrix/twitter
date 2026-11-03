@@ -768,7 +768,7 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 		if errors.Is(e.Error, twittermeow.ErrCouldNotAuthenticate) {
 			go tc.Disconnect()
 		}
-		return !e.IsAuth
+		return true
 	default:
 		// For other event types, let them through
 		log.Debug().Msg("Received unhandled polling event type")
