@@ -750,7 +750,6 @@ func (t *TwitterLogin) makeWebLoginCastleTokenStep(errorLine l10n.Message) *brid
 		return t.restartStep(msgErrCastleMetadataMissing.Message())
 	}
 	step := makeCastleTokenStep(info, t.webLoginIdentifier, errorLine, t.webLoginWebviewSubmit)
-	step.CookiesParams.UserAgent = t.browserHeaders.UserAgent
 	if t.webLoginWebviewSubmit != nil {
 		client := t.webLogin.Client()
 		for name, value := range client.GetCookies() {
