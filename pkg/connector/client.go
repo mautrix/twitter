@@ -254,6 +254,9 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		for {
 			_, err := tc.client.LoadMessagesPage(ctx)
 			if err == nil {
+				if meta.Session != nil && meta.Session.PollingCursor != "" {
+					tc.client.GetSession().PollingCursor = meta.Session.PollingCursor
+				}
 				break
 			}
 			if ctx.Err() != nil {
