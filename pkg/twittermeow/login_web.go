@@ -1,7 +1,6 @@
 package twittermeow
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,24 +72,6 @@ func (wle *WebLoginError) Error() string {
 		return fmt.Sprintf("X login failed (%d): %s", wle.Code, wle.Message)
 	}
 	return fmt.Sprintf("X login failed: %s", wle.Message)
-}
-
-func (wle *WebLoginError) UserMessage() string {
-	if wle == nil {
-		return "X rejected this login. Please check the details and try again."
-	}
-	switch wle.Code {
-	case 32, 64, 89, 99:
-		return "X rejected the username or password. Check the details and try again."
-	case 88, 226, 326, 399:
-		return "X rejected this login attempt. Wait a bit, then try again."
-	default:
-		msg := strings.TrimSpace(wle.Message)
-		if msg == "" {
-			return "X rejected this login. Please check the details and try again."
-		}
-		return fmt.Sprintf("X rejected this login: %s", msg)
-	}
 }
 
 type WebLoginChallenge struct {
@@ -241,6 +222,15 @@ func (wls *WebLoginSession) SubmitCombinedCredentials(ctx context.Context, ident
 		return wls.submitJetfuelCombinedCredentials(ctx, identifier, password)
 	}
 	return wls.SubmitCredentials(ctx, identifier, password)
+}
+
+// SubmitSSO submits a Google or Apple sign-in result as x.com's own buttons do: the JSON of the
+// Google Identity Services credential response, or of AppleID.auth.signIn()'s result.
+func (wls *WebLoginSession) SubmitSSO(ctx context.Context, provider, response string) (*WebLoginResult, error) {
+	if wls.backend != webLoginBackendJetfuel {
+		return nil, fmt.Errorf("%w: SSO login is unsupported for %s login", ErrWebLoginUnexpectedSubtask, wls.backend)
+	}
+	return wls.submitJetfuelSSO(ctx, provider, response)
 }
 
 func (wls *WebLoginSession) SubmitPassword(ctx context.Context, password string) (*WebLoginResult, error) {
@@ -434,7 +424,7 @@ func subtaskName(st *onboardingSubtask) string {
 }
 
 func (c *Client) activateGuest(ctx context.Context) error {
-	resp, respBody, err := c.MakeRequest(ctx, endpoints.GUEST_ACTIVATE_URL, http.MethodPost, c.buildHeaders(HeaderOpts{
+	resp, respBody, err := c.makeIdempotentPost(ctx, endpoints.GUEST_ACTIVATE_URL, c.buildHeaders(HeaderOpts{
 		WithNonAuthBearer:   true,
 		WithCookies:         true,
 		WithXTwitterHeaders: true,
@@ -488,7 +478,7 @@ func (c *Client) sendOnboardingTask(ctx context.Context, url string, payload onb
 				"sec-fetch-site":          "same-site",
 			},
 		}),
-		Payload:     bytes.NewReader(body),
+		Payload:     body,
 		ContentType: types.ContentTypeJSON,
 	})
 	if resp != nil {

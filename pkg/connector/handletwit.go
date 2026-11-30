@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -526,6 +527,35 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			},
 		}))
 
+	case *types.XChatGroupAdminChange:
+		level := xchatMemberPowerLevel
+		if evt.IsAdmin {
+			level = xchatAdminPowerLevel
+		}
+		memberChanges := &bridgev2.ChatMemberList{
+			MemberMap: make(bridgev2.ChatMemberMap, len(evt.AdminIDs)),
+		}
+		for _, userID := range evt.AdminIDs {
+			memberChanges.MemberMap.Set(bridgev2.ChatMember{
+				EventSender:    tc.MakeEventSender(userID),
+				Membership:     event.MembershipJoin,
+				PrevMembership: event.MembershipJoin,
+				PowerLevel:     ptr.Ptr(level),
+			})
+		}
+		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
+			EventMeta: simplevent.EventMeta{
+				Type:        bridgev2.RemoteEventChatInfoChange,
+				Sender:      tc.MakeEventSender(evt.SenderID),
+				PortalKey:   tc.MakePortalKeyFromID(evt.ConversationID),
+				StreamOrder: methods.ParseSnowflakeInt(evt.ID),
+				Timestamp:   methods.ParseMsecTimestamp(evt.Time),
+			},
+			ChatInfoChange: &bridgev2.ChatInfoChange{
+				MemberChanges: memberChanges,
+			},
+		}))
+
 	case *types.ParticipantsJoin:
 		changeEvt := tc.buildMemberChangeEvent(evt.ConversationID, evt.ID, evt.Time, evt.Participants, event.MembershipJoin)
 		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(changeEvt))
@@ -535,6 +565,10 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(changeEvt))
 
 	case *types.XChatTyping:
+		typingType := bridgev2.TypingTypeText
+		if evt.ActivityType == payload.MessageActivityTypeRecordingVoiceMessage {
+			typingType = bridgev2.TypingTypeRecordingMedia
+		}
 		tc.userLogin.QueueRemoteEvent(&simplevent.Typing{
 			EventMeta: simplevent.EventMeta{
 				Type:      bridgev2.RemoteEventTyping,
@@ -542,8 +576,33 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				Sender:    tc.MakeEventSender(evt.SenderID),
 			},
 			Timeout: 3 * time.Second,
+			Type:    typingType,
 		})
 		return true
+
+	case *types.XChatUnsupportedMessage:
+		streamOrder := methods.ParseSnowflakeInt(evt.SequenceID)
+		if ctx == nil || ctx.Value(ensurePortalContextKey{}) == nil {
+			if _, err := tc.ensurePortalForConversation(ctx, evt.ConversationID, ""); err != nil {
+				log.Warn().Err(err).Str("conversation_id", evt.ConversationID).
+					Msg("Failed to ensure portal before handling unsupported XChat message")
+				return false
+			}
+		}
+		return tc.queueXChatRemoteEventWithPortalRepair(ctx, evt.ConversationID, &simplevent.Message[*types.XChatUnsupportedMessage]{
+			EventMeta: simplevent.EventMeta{
+				Type:        bridgev2.RemoteEventMessage,
+				PortalKey:   tc.MakePortalKeyFromID(evt.ConversationID),
+				Sender:      tc.MakeEventSender(evt.SenderID),
+				StreamOrder: streamOrder,
+				Timestamp:   methods.ParseMsecTimestamp(evt.Time),
+			},
+			ID:   MakeMessageID(evt.SequenceID),
+			Data: evt,
+			ConvertMessageFunc: func(context.Context, *bridgev2.Portal, bridgev2.MatrixAPI, *types.XChatUnsupportedMessage) (*bridgev2.ConvertedMessage, error) {
+				return unsupportedEncryptionNotice(), nil
+			},
+		})
 
 	case *types.XChatKeyChange:
 		log.Info().
@@ -965,4 +1024,14 @@ func (tc *TwitterClient) updateTwitterUserInfo(ctx context.Context, inbox *respo
 		}
 		ghost.UpdateInfo(ctx, tc.connector.wrapUserInfo(tc.client, update))
 	}
+}
+
+func unsupportedEncryptionNotice() *bridgev2.ConvertedMessage {
+	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{{
+		Type: event.EventMessage,
+		Content: &event.MessageEventContent{
+			MsgType: event.MsgNotice,
+			Body:    "This message uses an X Chat encryption format the bridge can't read yet. Open X to view it.",
+		},
+	}}}
 }

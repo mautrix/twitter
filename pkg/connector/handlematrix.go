@@ -59,6 +59,7 @@ var (
 	_ bridgev2.DeleteChatHandlingNetworkAPI      = (*TwitterClient)(nil)
 	_ bridgev2.RedactionHandlingNetworkAPI       = (*TwitterClient)(nil)
 	_ bridgev2.MembershipHandlingNetworkAPI      = (*TwitterClient)(nil)
+	_ bridgev2.PowerLevelHandlingNetworkAPI      = (*TwitterClient)(nil)
 	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*TwitterClient)(nil)
 	_ bridgev2.RoomAvatarHandlingNetworkAPI      = (*TwitterClient)(nil)
 	_ bridgev2.RoomNameHandlingNetworkAPI        = (*TwitterClient)(nil)
@@ -1104,19 +1105,70 @@ func (tc *TwitterClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2
 	return true, nil
 }
 
-func (tc *TwitterClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
-	if msg.Type != bridgev2.Invite || msg.Portal.RoomType == database.RoomTypeDM {
-		return nil, nil
-	} else if isXChatGroupPortal(msg.Portal) {
-		return nil, bridgev2.ErrMembershipNotSupported
-	}
+const (
+	xchatMemberPowerLevel = 0
+	xchatAdminPowerLevel  = 50
+)
 
+func (tc *TwitterClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
+	if !isXChatGroupPortal(msg.Portal) {
+		return false, bridgev2.ErrPowerLevelsNotSupported
+	}
+	conversationID := ParsePortalID(msg.Portal.ID)
+	changed := false
+	for _, plc := range msg.Users {
+		wasAdmin := plc.OrigLevel >= xchatAdminPowerLevel
+		isAdmin := plc.NewLevel >= xchatAdminPowerLevel
+		if wasAdmin == isAdmin {
+			continue
+		}
+		var userID string
+		switch target := plc.Target.(type) {
+		case *bridgev2.Ghost:
+			userID = ParseUserID(target.ID)
+		case *bridgev2.UserLogin:
+			userID = ParseUserLoginID(target.ID)
+		default:
+			continue
+		}
+		if err := tc.client.SetXChatGroupAdmin(ctx, conversationID, userID, isAdmin); err != nil {
+			return changed, withoutNotice(wrapTwitterMatrixError(err))
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func (tc *TwitterClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
+	if msg.Portal.RoomType == database.RoomTypeDM {
+		return nil, nil
+	}
 	var participantID string
 	switch target := msg.Target.(type) {
 	case *bridgev2.Ghost:
 		participantID = ParseUserID(target.ID)
 	case *bridgev2.UserLogin:
 		participantID = ParseUserLoginID(target.ID)
+	}
+	if isXChatGroupPortal(msg.Portal) {
+		if participantID == "" {
+			return nil, fmt.Errorf("%w: unknown membership target", bridgev2.ErrMembershipNotSupported)
+		}
+		var err error
+		switch msg.Type {
+		case bridgev2.Invite:
+			err = tc.client.AddXChatGroupMembers(ctx, ParsePortalID(msg.Portal.ID), []string{participantID})
+		case bridgev2.Kick:
+			err = tc.client.RemoveXChatGroupMembers(ctx, ParsePortalID(msg.Portal.ID), []string{participantID})
+		default:
+			return nil, bridgev2.ErrMembershipNotSupported
+		}
+		if err != nil {
+			return nil, withoutNotice(wrapTwitterMatrixError(err))
+		}
+		return &bridgev2.MatrixMembershipResult{}, nil
+	} else if msg.Type != bridgev2.Invite {
+		return nil, nil
 	}
 	_, err := tc.client.AddParticipants(ctx, &payload.AddParticipantsPayload{
 		ConversationID:    ParsePortalID(msg.Portal.ID),
@@ -1141,6 +1193,13 @@ func (tc *TwitterClient) HandleRoomTag(ctx context.Context, msg *bridgev2.Matrix
 func (tc *TwitterClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) error {
 	conversationID := ParsePortalID(msg.Portal.ID)
 	if msg.Content.IsMuted() {
+		// X only has indefinite mutes, so timed mutes stay local to Beeper.
+		if msg.Content.GetMuteDuration() >= 0 {
+			if msg.PrevContent != nil && msg.PrevContent.GetMuteDuration() < 0 {
+				return tc.client.UnmuteConversation(ctx, conversationID)
+			}
+			return nil
+		}
 		return tc.client.MuteConversation(ctx, conversationID)
 	}
 	return tc.client.UnmuteConversation(ctx, conversationID)
@@ -1148,11 +1207,15 @@ func (tc *TwitterClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMut
 
 func (tc *TwitterClient) isXChatConversationTrusted(ctx context.Context, conversationID string) bool {
 	resp, err := tc.client.GetConversationData(ctx, payload.NewInboxPageConversationDataQueryVariables(conversationID, true))
+	var item response.XChatInboxItem
+	if err == nil {
+		item, err = resp.Item(conversationID)
+	}
 	if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Str("conversation_id", conversationID).Msg("Failed to check X Chat trust after accept returned 279")
 		return false
 	}
-	trusted := xchatInboxItemTrust(&resp.Data.GetInboxPageConversationData.Data)
+	trusted := xchatInboxItemTrust(&item)
 	return trusted != nil && *trusted
 }
 

@@ -18,6 +18,18 @@ type XChatKeyChange struct {
 
 func (*XChatKeyChange) isTwitterEvent() {}
 
+// XChatGroupAdminChange is emitted when users are made or removed as group admins.
+type XChatGroupAdminChange struct {
+	ID             string
+	Time           string
+	ConversationID string
+	SenderID       string
+	AdminIDs       []string
+	IsAdmin        bool
+}
+
+func (*XChatGroupAdminChange) isTwitterEvent() {}
+
 // XChatMessageFailure is emitted when a message send fails.
 type XChatMessageFailure struct {
 	ConversationID string
@@ -33,6 +45,19 @@ type XChatTyping struct {
 	ConversationID string
 	SenderID       string
 	Timestamp      time.Time
+	ActivityType   payload.MessageActivityType
 }
 
 func (*XChatTyping) isTwitterEvent() {}
+
+// XChatUnsupportedMessage is emitted for a message whose contents use an encryption version
+// the bridge can't read.
+type XChatUnsupportedMessage struct {
+	SequenceID     string
+	ConversationID string
+	SenderID       string
+	Time           string
+	Version        int16
+}
+
+func (*XChatUnsupportedMessage) isTwitterEvent() {}
