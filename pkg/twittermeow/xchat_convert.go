@@ -168,7 +168,7 @@ func convertXChatEntities(entities []*payload.RichTextEntity) *types.Entities {
 func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.MessageAttachment) []*types.Attachment {
 	result := make([]*types.Attachment, 0, len(attachments))
 	var mce *payload.MessageCreateEvent
-	if evt.Detail != nil {
+	if evt != nil && evt.Detail != nil {
 		mce = evt.Detail.MessageCreateEvent
 	}
 

@@ -795,7 +795,7 @@ func (p *XChatEventProcessor) messageKeyMissing(ctx context.Context, evt *payloa
 		return false
 	}
 	mce := evt.Detail.MessageCreateEvent
-	if !isEncryptedMessageCreateEvent(mce) || ptr.Val(mce.ContentsEncryptionVersion) != 0 || len(mce.Contents) == 0 {
+	if !isEncryptedMessageCreateEvent(mce) || !crypto.SupportsContentsEncryption(mce) || len(mce.Contents) == 0 {
 		return false
 	}
 	conversationID := ptr.Val(evt.ConversationId)

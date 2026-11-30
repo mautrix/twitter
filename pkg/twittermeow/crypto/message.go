@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/ptr"
 
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 )
@@ -318,12 +319,20 @@ func DecryptMessageEvent(ctx context.Context, km *KeyManager, event *payload.Mes
 		keyVersion = *mce.ConversationKeyVersion
 	}
 
+	if !SupportsContentsEncryption(mce) {
+		return nil, fmt.Errorf("unsupported contents encryption version %d", ptr.Val(mce.ContentsEncryptionVersion))
+	}
+
 	convKey, err := km.GetConversationKey(ctx, conversationID, keyVersion)
 	if err != nil {
 		return nil, fmt.Errorf("get conversation key: %w", err)
 	}
+	contentsKey, err := MessageContentsKey(convKey.Key, event, mce)
+	if err != nil {
+		return nil, fmt.Errorf("derive message key: %w", err)
+	}
 
-	return DecryptMessageContentsBytes(mce.Contents, convKey.Key)
+	return DecryptMessageContentsBytes(mce.Contents, contentsKey)
 }
 
 // DecryptWithKey decrypts message contents using a provided key directly.

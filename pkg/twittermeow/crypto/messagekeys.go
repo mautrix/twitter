@@ -20,7 +20,11 @@ const (
 const maxContentsEncryptionVersion = 1
 
 func SupportsContentsEncryption(mce *payload.MessageCreateEvent) bool {
-	return ptr.Val(mce.ContentsEncryptionVersion) <= maxContentsEncryptionVersion
+	if mce == nil {
+		return false
+	}
+	version := ptr.Val(mce.ContentsEncryptionVersion)
+	return version >= 0 && version <= maxContentsEncryptionVersion
 }
 
 func usesMessageKey(mce *payload.MessageCreateEvent) bool {
@@ -28,6 +32,9 @@ func usesMessageKey(mce *payload.MessageCreateEvent) bool {
 }
 
 func deriveMessageKey(conversationKey []byte, senderID, messageID string) ([]byte, error) {
+	if len(conversationKey) == 0 {
+		return nil, errors.New("message key needs a conversation key")
+	}
 	sender, err := strconv.ParseInt(senderID, 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("message key needs a numeric sender ID: %w", err)
@@ -41,6 +48,9 @@ func MessageContentsKey(conversationKey []byte, evt *payload.MessageEvent, mce *
 	if !usesMessageKey(mce) {
 		return conversationKey, nil
 	}
+	if evt == nil {
+		return nil, errors.New("message key needs a message event")
+	}
 	return deriveMessageKey(conversationKey, ptr.Val(evt.SenderId), ptr.Val(evt.MessageId))
 }
 
@@ -52,12 +62,12 @@ type AttachmentKeyInfo struct {
 
 // NewAttachmentKeyInfo returns nil for conversation-key media; index excludes payment attachments.
 func NewAttachmentKeyInfo(evt *payload.MessageEvent, mce *payload.MessageCreateEvent, ownID *string, index int) *AttachmentKeyInfo {
-	if !usesMessageKey(mce) {
+	if evt == nil || !usesMessageKey(mce) {
 		return nil
 	}
 	messageID := ptr.Val(evt.MessageId)
 	attachmentID := messageID
-	if ownID != nil {
+	if ownID != nil && *ownID != "" {
 		attachmentID = *ownID
 	} else if index > 0 {
 		attachmentID = messageID + "#" + strconv.Itoa(index)
@@ -72,6 +82,9 @@ func NewAttachmentKeyInfo(evt *payload.MessageEvent, mce *payload.MessageCreateE
 func (info *AttachmentKeyInfo) Key(conversationKey []byte) ([]byte, error) {
 	if info == nil {
 		return conversationKey, nil
+	}
+	if info.AttachmentID == "" {
+		return nil, errors.New("attachment key needs an attachment ID")
 	}
 	messageKey, err := deriveMessageKey(conversationKey, info.SenderID, info.MessageID)
 	if err != nil {
