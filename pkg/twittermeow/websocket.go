@@ -379,7 +379,7 @@ func (xc *xchatWebsocketClient) runConnection(
 		}
 	}()
 
-	conn.SetReadLimit(32768)
+	conn.SetReadLimit(-1)
 	readCtx, cancelRead := context.WithCancelCause(pingCtx)
 	frames := make(chan []byte, 32)
 	done := make(chan struct{})
