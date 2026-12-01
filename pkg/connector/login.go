@@ -404,7 +404,7 @@ var (
 		LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
 	}
 	ErrJuiceboxInvalidKeyData = bridgev2.RespError(mautrix.MUnknown.WithMessage("Couldn't read the encryption keys recovered from X Chat")).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
-	ErrLoginUnknown = bridgev2.RespError{
+	ErrLoginUnknown           = bridgev2.RespError{
 		ErrCode:    "M_UNKNOWN",
 		Err:        "Internal error logging in to X",
 		StatusCode: http.StatusInternalServerError,
