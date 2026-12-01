@@ -32,6 +32,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/random"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -316,14 +317,16 @@ const (
 
 var (
 	ErrJuiceboxLocked = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.JUICEBOX_LOCKED",
-		Err:        "Too many incorrect passcode attempts. X Chat is locked. Change your passcode from a phone where X Chat is already open to keep your history, or reset it with \"Forgot passcode\" in X Chat on x.com or the X app, then log in again.",
-		StatusCode: http.StatusForbidden,
+		ErrCode:        "FI.MAU.TWITTER.JUICEBOX_LOCKED",
+		Err:            "Too many incorrect passcode attempts. X Chat is locked. Change your passcode from a phone where X Chat is already open to keep your history, or reset it with \"Forgot passcode\" in X Chat on x.com or the X app, then log in again.",
+		StatusCode:     http.StatusForbidden,
+		LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 	}
 	ErrJuiceboxRateLimited = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.JUICEBOX_RATE_LIMITED",
-		Err:        "Too many attempts. Please try again later.",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.TWITTER.JUICEBOX_RATE_LIMITED",
+		Err:            "Too many attempts. Please try again later.",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
 	}
 	ErrJuiceboxInvalidAuth = bridgev2.RespError{
 		ErrCode:    "FI.MAU.TWITTER.JUICEBOX_INVALID_AUTH",
@@ -331,14 +334,16 @@ var (
 		StatusCode: http.StatusBadRequest,
 	}
 	ErrJuiceboxNotRegistered = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.JUICEBOX_NOT_REGISTERED",
-		Err:        "Passcode isn't set up for X Chat. Set it up on x.com.",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.TWITTER.JUICEBOX_NOT_REGISTERED",
+		Err:            "Passcode isn't set up for X Chat. Set it up on x.com.",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 	}
 	ErrJuiceboxUpgradeRequired = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.JUICEBOX_UPGRADE_REQUIRED",
-		Err:        "This bridge is out of date. Update and try again.",
-		StatusCode: http.StatusUpgradeRequired,
+		ErrCode:        "FI.MAU.TWITTER.JUICEBOX_UPGRADE_REQUIRED",
+		Err:            "This bridge is out of date. Update and try again.",
+		StatusCode:     http.StatusUpgradeRequired,
+		LoginErrorKind: mautrix.LoginErrorKindInternal,
 	}
 	ErrJuiceboxTransient = bridgev2.RespError{
 		ErrCode:    "FI.MAU.TWITTER.JUICEBOX_TRANSIENT",
@@ -346,19 +351,22 @@ var (
 		StatusCode: http.StatusInternalServerError,
 	}
 	ErrMissingUserID = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.MISSING_USER_ID",
-		Err:        "Couldn't read your X account ID. Please try again.",
-		StatusCode: http.StatusInternalServerError,
+		ErrCode:        "FI.MAU.TWITTER.MISSING_USER_ID",
+		Err:            "Couldn't read your X account ID. Please try again.",
+		StatusCode:     http.StatusInternalServerError,
+		LoginErrorKind: mautrix.LoginErrorKindInternal,
 	}
 	ErrCookiesBeforePIN = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.COOKIES_REQUIRED",
-		Err:        "Log in to X before entering your passcode.",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.TWITTER.COOKIES_REQUIRED",
+		Err:            "Log in to X before entering your passcode.",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindInternal,
 	}
 	ErrMissingLoginInput = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.MISSING_LOGIN_INPUT",
-		Err:        "Missing required login input.",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.TWITTER.MISSING_LOGIN_INPUT",
+		Err:            "Missing required login input.",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindUserInput,
 	}
 	ErrWebLoginFailed = bridgev2.RespError{
 		ErrCode:    "FI.MAU.TWITTER.LOGIN_FAILED",
@@ -366,25 +374,36 @@ var (
 		StatusCode: http.StatusInternalServerError,
 	}
 	ErrLoginBadCookies = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.BAD_COOKIES",
-		Err:        "X rejected those cookies. Please log in again and export a fresh set.",
-		StatusCode: http.StatusUnauthorized,
+		ErrCode:        "FI.MAU.TWITTER.BAD_COOKIES",
+		Err:            "X rejected those cookies. Please log in again and export a fresh set.",
+		StatusCode:     http.StatusUnauthorized,
+		LoginErrorKind: mautrix.LoginErrorKindUserInput,
 	}
 	ErrLoginAccountSuspended = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.ACCOUNT_SUSPENDED",
-		Err:        "This X account is suspended or inactive.",
-		StatusCode: http.StatusForbidden,
+		ErrCode:        "FI.MAU.TWITTER.ACCOUNT_SUSPENDED",
+		Err:            "This X account is suspended or inactive.",
+		StatusCode:     http.StatusForbidden,
+		LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 	}
 	ErrLoginAccountLocked = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.ACCOUNT_LOCKED",
-		Err:        "X has temporarily locked this account. Open x.com, complete the checks it shows, then try again.",
-		StatusCode: http.StatusForbidden,
+		ErrCode:        "FI.MAU.TWITTER.ACCOUNT_LOCKED",
+		Err:            "X has temporarily locked this account. Open x.com, complete the checks it shows, then try again.",
+		StatusCode:     http.StatusForbidden,
+		LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 	}
 	ErrLoginRateLimited = bridgev2.RespError{
-		ErrCode:    "FI.MAU.TWITTER.RATE_LIMITED",
-		Err:        "X is rate limiting the sign-in. Please wait a few minutes and try again.",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.TWITTER.RATE_LIMITED",
+		Err:            "X is rate limiting the sign-in. Please wait a few minutes and try again.",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
 	}
+	ErrLoginBlocked = bridgev2.RespError{
+		ErrCode:        "FI.MAU.TWITTER.LOGIN_BLOCKED",
+		Err:            "X blocked the sign-in with a security check. Please wait a while and try again.",
+		StatusCode:     http.StatusForbidden,
+		LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
+	}
+	ErrJuiceboxInvalidKeyData = bridgev2.RespError(mautrix.MUnknown.WithMessage("Couldn't read the encryption keys recovered from X Chat")).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 	ErrLoginUnknown = bridgev2.RespError{
 		ErrCode:    "M_UNKNOWN",
 		Err:        "Internal error logging in to X",
@@ -404,8 +423,10 @@ func wrapTwitterLoginError(err error) error {
 		mapped = ErrLoginAccountLocked
 	case errors.Is(err, twittermeow.ErrUserSuspended), errors.Is(err, twittermeow.ErrNotActive):
 		mapped = ErrLoginAccountSuspended
-	case errors.Is(err, twittermeow.ErrRatelimitExceeded):
+	case errors.Is(err, twittermeow.ErrRatelimitExceeded), errors.Is(err, twittermeow.ErrCloudflareRateLimited):
 		mapped = ErrLoginRateLimited
+	case errors.Is(err, twittermeow.ErrCloudflareChallenge):
+		mapped = ErrLoginBlocked
 	case errors.Is(err, twittermeow.ErrCouldNotAuthenticate),
 		errors.Is(err, twittermeow.ErrCSRFMismatch),
 		twittermeow.IsAuthError(err):
@@ -877,7 +898,8 @@ func (t *TwitterLogin) SubmitCookies(ctx context.Context, cookies map[string]str
 		t.waitingForBrowserIdentity = false
 		client := t.newLoginClient()
 		if !client.SetBrowserHeaders(browserHeadersFromInput(cookies)) {
-			return nil, ErrWebLoginFailed.WithMessage("The X webview did not return a valid browser fingerprint. Try again.")
+			return nil, ErrWebLoginFailed.WithMessage("The X webview did not return a valid browser fingerprint. Try again.").
+				WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 		}
 		t.browserHeaders = client.GetBrowserHeaders()
 		return makePrepareLoginStep(), nil
@@ -1278,7 +1300,7 @@ func (t *TwitterLogin) SubmitUserInput(ctx context.Context, input map[string]str
 	if t.webLoginChallenge != nil {
 		return t.mapClientHTTPFailure(t.submitWebVerificationInput(ctx, input))
 	}
-	return nil, ErrMissingLoginInput
+	return nil, ErrMissingLoginInput.WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 }
 
 func (t *TwitterLogin) submitCredentialsInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
@@ -1299,7 +1321,7 @@ func (t *TwitterLogin) submitCredentialsInput(ctx context.Context, input map[str
 
 func (t *TwitterLogin) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
 	if t.waitingForBrowserIdentity || !t.hasPendingWebLoginInput() {
-		return nil, ErrMissingLoginInput
+		return nil, ErrMissingLoginInput.WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 	}
 	return t.mapClientHTTPFailure(t.startCredentialsLogin(ctx))
 }
@@ -1376,7 +1398,8 @@ func (t *TwitterLogin) submitWebCastleTokenInput(ctx context.Context, input map[
 	client := t.webLogin.Client()
 	if t.browserHeaders.UserAgent != "" && strings.TrimSpace(input[loginFieldBrowserUserAgent]) != t.browserHeaders.UserAgent {
 		t.clearWebLoginInputs()
-		return nil, ErrWebLoginFailed.WithMessage("The X webview could not use the detected browser fingerprint. Try again.")
+		return nil, ErrWebLoginFailed.WithMessage("The X webview could not use the detected browser fingerprint. Try again.").
+			WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 	}
 	if !client.SetBrowserHeaders(browserHeadersFromInput(input)) {
 		return t.makeWebLoginCastleTokenStep(msgErrWebviewInvalidFingerprint.Message()), nil
@@ -1805,7 +1828,32 @@ func webLoginFailureError(err error) error {
 		// mapClientHTTPFailure turn it into a retry step.
 		return err
 	}
-	return ErrWebLoginFailed.WithMessage(webLoginErrorInstructions(err).Text)
+	return ErrWebLoginFailed.WithMessage(webLoginErrorInstructions(err).Text).WithInternalError(err).WithLoginErrorKind(webLoginFailureKind(err))
+}
+
+func webLoginFailureKind(err error) mautrix.LoginErrorKind {
+	var webErr *twittermeow.WebLoginError
+	if errors.As(err, &webErr) {
+		switch webErr.Code {
+		case 88, 226:
+			return mautrix.LoginErrorKindRemoteLimit
+		case 64, 326:
+			return mautrix.LoginErrorKindUserAccount
+		}
+	}
+	switch {
+	case errors.Is(err, twittermeow.ErrCloudflareChallenge),
+		errors.Is(err, twittermeow.ErrCloudflareRateLimited),
+		errors.Is(err, twittermeow.ErrRatelimitExceeded):
+		return mautrix.LoginErrorKindRemoteLimit
+	case errors.Is(err, twittermeow.ErrWebLoginPasswordRejected):
+		return mautrix.LoginErrorKindUserInput
+	case errors.Is(err, twittermeow.ErrWebLoginUnexpectedSubtask),
+		errors.Is(err, twittermeow.ErrWebLoginUnsupportedAuthMethod):
+		return mautrix.LoginErrorKindUnsupported
+	default:
+		return ""
+	}
 }
 
 func (t *TwitterLogin) completeWebLogin(ctx context.Context) (*bridgev2.LoginStep, error) {
