@@ -486,7 +486,12 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 	result.CheckpointBlocked = processor.SequenceCheckpointBlocked()
 	completionLog := log.Info()
 	if result.CheckpointBlocked {
-		completionLog = log.Warn()
+		failed, failedConversations, unresolvedGaps, oldestFailed := processor.CheckpointBlockers()
+		completionLog = log.Warn().
+			Int("pending_failed_events", failed).
+			Int("pending_failed_conversations", failedConversations).
+			Int("unresolved_conversation_gaps", unresolvedGaps).
+			Str("oldest_pending_failed_sequence_id", oldestFailed)
 	}
 	completionLog.
 		Int("pages", result.Pages).
