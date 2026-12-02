@@ -253,7 +253,11 @@ func RecoverKeysFromJuicebox(ctx context.Context, configJSON string, authTokens 
 		Int("secret_len", len(secret)).
 		Msg("Juicebox secret recovered")
 
-	return parseRecoveredKeyBackupData(secret, logger)
+	data, err := parseRecoveredKeyBackupData(secret, logger)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrJuiceboxInvalidKeyData, err)
+	}
+	return data, nil
 }
 
 // CheckJuiceboxRegistration checks for a recoverable registration without evaluating a PIN.
