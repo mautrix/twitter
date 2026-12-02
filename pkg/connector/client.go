@@ -460,7 +460,14 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	processor.SetSequenceIDCallback(setMaxSeqID)
 	msgPullVersion := cloneXChatInt(catchupResult.MessagePullVersion)
 	if catchupResult.CheckpointBlocked {
-		fetchLog.Warn().Msg("XChat inbox import finished with an unresolved conversation gap; checkpoint remains pending")
+		failed, failedConversations, unresolvedGaps, oldestFailed := processor.CheckpointBlockers()
+		fetchLog.Warn().
+			Int("pending_failed_events", failed).
+			Int("pending_failed_conversations", failedConversations).
+			Int("unresolved_conversation_gaps", unresolvedGaps).
+			Str("oldest_pending_failed_sequence_id", oldestFailed).
+			Str("max_sequence_id", catchupResult.MaxSequenceID).
+			Msg("XChat inbox import finished with an unresolved conversation gap; checkpoint remains pending")
 	}
 
 	// Batch fetch any users that only had RestID without inline data
@@ -754,7 +761,13 @@ func (tc *TwitterClient) restoreXChatFailedEvents() error {
 	}
 	tc.xchatFailuresLoaded = true
 	if len(meta.XChatFailedEvents) > 0 {
-		tc.userLogin.Log.Warn().Int("pending_failed_events", len(meta.XChatFailedEvents)).Msg("Restored pending XChat event failures; inbox checkpoint remains blocked")
+		failed, failedConversations, _, oldestFailed := tc.client.GetXChatProcessor().CheckpointBlockers()
+		tc.userLogin.Log.Warn().
+			Int("pending_failed_events", failed).
+			Int("pending_failed_conversations", failedConversations).
+			Str("oldest_pending_failed_sequence_id", oldestFailed).
+			Str("saved_sequence_id", meta.MaxUserSequenceID).
+			Msg("Restored pending XChat event failures; inbox checkpoint remains blocked")
 	}
 	return nil
 }

@@ -396,6 +396,19 @@ func (p *XChatEventProcessor) SequenceCheckpointBlocked() bool {
 	return len(p.unresolvedConversationGaps) > 0 || len(p.failedEvents) > 0
 }
 
+func (p *XChatEventProcessor) CheckpointBlockers() (failedEvents, failedConversations, unresolvedGaps int, oldestFailedSequenceID string) {
+	p.sequenceStateLock.Lock()
+	defer p.sequenceStateLock.Unlock()
+	conversations := make(map[string]struct{}, len(p.failedEvents))
+	for sequenceID, conversationID := range p.failedEvents {
+		conversations[conversationID] = struct{}{}
+		if oldestFailedSequenceID == "" || compareXChatSequenceIDs(sequenceID, oldestFailedSequenceID) < 0 {
+			oldestFailedSequenceID = sequenceID
+		}
+	}
+	return len(p.failedEvents), len(conversations), len(p.unresolvedConversationGaps), oldestFailedSequenceID
+}
+
 // ConversationGapUnresolved reports whether this conversation is preventing
 // publication of the global inbox checkpoint.
 func (p *XChatEventProcessor) ConversationGapUnresolved(conversationID string) bool {
