@@ -55,9 +55,10 @@ type PortalMetadata struct {
 	// Server token for XChat API
 	ConversationToken string `json:"conversation_token,omitempty"`
 	XChatTrusted      *bool  `json:"xchat_trusted,omitempty"`
-
 	// Key versions that already got an "unable to decrypt" notice in this chat.
 	UndecryptableKeyVersions []string `json:"undecryptable_key_versions,omitempty"`
+	// Sequence ID of the newest disappearing timer change or message whose timer was applied to the portal
+	DisappearTimerSequenceID string `json:"disappear_timer_sequence_id,omitempty"`
 }
 
 // CanUseXChat returns true if this conversation has encryption keys

@@ -142,7 +142,7 @@ func (tc *TwitterClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 		count = 50
 	}
 
-	parsed, err := tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, minSeqID, count, nil)
+	parsed, err := tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, minSeqID, count, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func (tc *TwitterClient) fetchXChatForwardCatchup(ctx context.Context, conversat
 		MaxMessages: count,
 		MaxPages:    maxPages,
 	}, func(ctx context.Context, cursor string, pageSize int) (*parsedXChatPage, error) {
-		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage)
+		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage, true)
 	})
 	dedupeUndecryptableNotices(ctx, fetchParams.Portal, resp)
 	return resp, err
@@ -240,7 +240,7 @@ func (tc *TwitterClient) fetchCompleteXChatForwardCatchup(ctx context.Context, c
 		PageSize:        pageSize,
 		RequireComplete: true,
 	}, func(ctx context.Context, cursor string, pageSize int) (*parsedXChatPage, error) {
-		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage)
+		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage, true)
 	})
 	dedupeUndecryptableNotices(ctx, fetchParams.Portal, resp)
 	return resp, err
@@ -434,7 +434,7 @@ func normalizeXChatBackfillEventConversation(evt *payload.MessageEvent, conversa
 	return eventConversationID == conversationID
 }
 
-func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Portal, conversationID, minSeqID string, count int, anchor *database.Message) (*parsedXChatPage, error) {
+func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Portal, conversationID, minSeqID string, count int, anchor *database.Message, forward bool) (*parsedXChatPage, error) {
 	settings := payload.DefaultGetConversationPageQuerySettings()
 	if count < settings.ConversationEventLimit {
 		settings.ConversationEventLimit = count
@@ -520,9 +520,15 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		events = append(events, evt)
 	}
 
+	var newestTTLChange *types.XChatConversationTTLChange
 	for _, evt := range events {
 		if evt.Detail.MessageCreateEvent == nil {
 			nonMessageEventCount++
+			if ttlChange := twittermeow.XChatConversationTTLChangeFromEvent(evt); ttlChange != nil && forward {
+				if newestTTLChange == nil || compareIntStrings(ttlChange.ID, newestTTLChange.ID) > 0 {
+					newestTTLChange = ttlChange
+				}
+			}
 			continue
 		}
 
@@ -598,6 +604,10 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		if ptr.Val(evt.SequenceId) == "" {
 			advanceCursor(msgID)
 		}
+	}
+	if newestTTLChange != nil {
+		// Forward backfill can run inside the portal's event handling, so queue the newest change separately.
+		go tc.userLogin.QueueRemoteEvent(tc.makeXChatDisappearTimerChange(newestTTLChange))
 	}
 
 	sortBackfillMessages(result.messages)
