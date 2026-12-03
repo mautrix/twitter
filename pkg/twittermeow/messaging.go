@@ -581,15 +581,13 @@ func (c *Client) sendMessageEventMutation(ctx context.Context, event *payload.Me
 		return err
 	}
 	result := resp.Data.XChatSendMessageEvent
-	if result.ErrorCode != "" {
-		return fmt.Errorf("send message event mutation returned error code %s", result.ErrorCode)
-	}
 	if result.EncodedMessageEvent == "" {
 		return nil
 	}
 	evt, err := DecodeSendMessageMutationMessageEvent(result.EncodedMessageEvent)
 	if err != nil {
-		return fmt.Errorf("decode send message event mutation response: %w", err)
+		c.Logger.Debug().Err(err).Str("error_code", result.ErrorCode).Msg("Failed to decode SendMessageEventMutation response")
+		return nil
 	} else if evt.Detail != nil && evt.Detail.MessageFailureEvent != nil {
 		return XChatSendFailure{Type: payload.FailureType(ptr.Val(evt.Detail.MessageFailureEvent.FailureType))}
 	}
