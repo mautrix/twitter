@@ -243,14 +243,29 @@ func (c *Client) CreateXChatDMKey(ctx context.Context, conversationID string) er
 	if len(members) > 2 || !slices.Contains(members, selfID) {
 		return fmt.Errorf("%s isn't a DM with the current user", conversationID)
 	}
+	refreshErr := c.RefreshConversationKeys(ctx, conversationID)
+	if existingKey, err := c.keyManager.GetLatestConversationKey(ctx, conversationID); err == nil && existingKey != nil && len(existingKey.Key) > 0 {
+		return nil
+	} else if refreshErr != nil && !errors.Is(refreshErr, response.ErrConversationDataMissing) {
+		return fmt.Errorf("refresh existing conversation keys: %w", refreshErr)
+	} else if err != nil && !errors.Is(err, crypto.ErrKeyNotFound) {
+		return fmt.Errorf("check existing conversation keys: %w", err)
+	}
 	keysResp, err := c.GetPublicKeys(ctx, members)
 	if err != nil {
 		return fmt.Errorf("fetch public keys: %w", err)
 	}
-	if len(members) > 1 && !slices.ContainsFunc(keysResp.Data.UserResultsByRestIDs, func(user response.UserResultsWithPublicKeys) bool {
-		return user.RestID != selfID && user.Result.ChatPermissions != nil && user.Result.ChatPermissions.CanDMOnXChat
-	}) {
-		return ErrCantDMOnXChat
+	if len(members) > 1 {
+		otherID := members[0]
+		if otherID == selfID {
+			otherID = members[1]
+		}
+		canDM, err := c.canDMUserOnXChat(ctx, otherID, keysResp)
+		if err != nil {
+			return err
+		} else if !canDM {
+			return ErrCantDMOnXChat
+		}
 	}
 	rotated, err := newXChatConversationKey(conversationID, nil, members, keysResp)
 	if err != nil {
@@ -273,6 +288,24 @@ func (c *Client) CreateXChatDMKey(ctx context.Context, conversationID string) er
 		return err
 	}
 	return c.keyManager.PutConversationKey(ctx, rotated.key)
+}
+
+func (c *Client) canDMUserOnXChat(ctx context.Context, otherID string, keysResp *response.GetPublicKeysResponse) (bool, error) {
+	for _, user := range keysResp.Data.UserResultsByRestIDs {
+		if user.RestID == otherID && user.Result.ChatPermissions != nil {
+			return user.Result.ChatPermissions.CanDMOnXChat, nil
+		}
+	}
+	usersResp, err := c.GetUsersByIdsForXChat(ctx, payload.NewGetUsersByIdsForXChatVariables([]string{otherID}))
+	if err != nil {
+		return false, fmt.Errorf("fetch DM permissions: %w", err)
+	}
+	for _, r := range usersResp.Data.GetMemberResults.Results {
+		if r.ID == otherID && r.MemberResults != nil && r.MemberResults.Result != nil && r.MemberResults.Result.ChatPermissions != nil {
+			return r.MemberResults.Result.ChatPermissions.CanDMOnXChat, nil
+		}
+	}
+	return false, nil
 }
 
 // AddXChatGroupMembers adds users to an X Chat group, rotating the group key.

@@ -509,7 +509,7 @@ type SendEncryptedEditOpts struct {
 
 func (c *Client) sendMessageMutation(ctx context.Context, pl *payload.SendMessageMutationPayload) (*response.SendMessageMutationResponse, error) {
 	token, err := c.ensureConversationToken(ctx, pl.Variables.ConversationID)
-	if err != nil && !errors.Is(err, crypto.ErrKeyNotFound) {
+	if err != nil && !errors.Is(err, crypto.ErrKeyNotFound) && !errors.Is(err, response.ErrConversationDataMissing) {
 		return nil, fmt.Errorf("get conversation token: %w", err)
 	}
 
@@ -1009,7 +1009,7 @@ func (c *Client) AcceptMessageRequest(ctx context.Context, conversationID, targe
 	sendMCE := &payload.SendMessageMutationVariables{
 		ConversationID:            conversationID,
 		MessageID:                 messageID,
-		ConversationToken:         token,
+		ConversationToken:         &token,
 		EncodedMessageCreateEvent: encodedMCE,
 	}
 	if encodedSig != "" {
