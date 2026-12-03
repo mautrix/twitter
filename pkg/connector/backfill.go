@@ -705,7 +705,7 @@ func (tc *TwitterClient) decodeXChatMessageCreateForBackfill(ctx context.Context
 			return nil, time.Time{}, 0, xchatSkipReasonUndecryptable
 		}
 		if isUserMetadata {
-			err = crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
+			_, err = crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
 			if errors.Is(err, crypto.ErrDecryptFailed) {
 				return nil, time.Time{}, 0, xchatSkipReasonUndecryptable
 			} else if err != nil {

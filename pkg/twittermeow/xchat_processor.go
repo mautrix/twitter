@@ -707,6 +707,44 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 		return p.processMessageFailure(ctx, evt, detail.MessageFailureEvent)
 
 	case detail.ConversationMetadataChangeEvent != nil:
+		change := detail.ConversationMetadataChangeEvent.ConversationMetadataChange
+		ts := methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
+		switch {
+		case change == nil:
+		case change.MuteConversation != nil:
+			return p.emitEvent(ctx, &types.XChatConversationMuteChange{
+				ConversationIDs: change.MuteConversation.MutedConversationIds,
+				Muted:           true,
+				Timestamp:       ts,
+			})
+		case change.UnmuteConversation != nil:
+			return p.emitEvent(ctx, &types.XChatConversationMuteChange{
+				ConversationIDs: change.UnmuteConversation.UnmutedConversationIds,
+				Timestamp:       ts,
+			})
+		case change.ArchiveConversation != nil, change.UnarchiveConversation != nil:
+			if ptr.Val(evt.SenderId) != p.client.GetCurrentUserID() {
+				p.log.Debug().
+					Str("sequence_id", ptr.Val(evt.SequenceId)).
+					Str("sender_id", ptr.Val(evt.SenderId)).
+					Msg("Ignoring archive change from another user")
+				return nil
+			}
+			var convIDs []string
+			if change.ArchiveConversation != nil {
+				convIDs = change.ArchiveConversation.ConversationIds
+			} else {
+				convIDs = change.UnarchiveConversation.ConversationIds
+			}
+			if len(convIDs) == 0 && ptr.Val(evt.ConversationId) != "" {
+				convIDs = []string{ptr.Val(evt.ConversationId)}
+			}
+			return p.emitEvent(ctx, &types.XChatConversationArchiveChange{
+				ConversationIDs: convIDs,
+				Archived:        change.ArchiveConversation != nil,
+				Timestamp:       ts,
+			})
+		}
 		p.log.Debug().
 			Str("sequence_id", ptr.Val(evt.SequenceId)).
 			Msg("Ignoring ConversationMetadataChangeEvent")
@@ -913,11 +951,17 @@ func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt
 			return fmt.Errorf("derive XChat message key: %w", err)
 		}
 		if isUserMetadata {
-			err = crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
+			meta, err := crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
 			if err != nil {
 				return fmt.Errorf("decrypt XChat user metadata: %w", err)
+			} else if !mce.HasPinnedConversationsSideEffect() {
+				return nil
 			}
-			return nil
+			return p.emitEvent(ctx, &types.XChatPinnedConversations{
+				SequenceID:      ptr.Val(evt.SequenceId),
+				ConversationIDs: meta.PinnedConversationIds,
+				Timestamp:       methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec)),
+			})
 		}
 
 		contents, err = crypto.DecryptMessageEntryContentsBytesDebug(contentsBytes, contentsKey, &debugLog)
@@ -983,7 +1027,6 @@ func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt
 			Msg("Conversation trusted, emitting ConversationCreate")
 		return p.emitConversationCreate(ctx, evt)
 	}
-
 	p.log.Debug().
 		Str("sequence_id", ptr.Val(evt.SequenceId)).
 		Str("conversation_id", conversationID).
