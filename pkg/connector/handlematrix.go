@@ -1420,17 +1420,19 @@ func (tc *TwitterClient) HandleMatrixDisappearingTimer(ctx context.Context, msg 
 	if !msg.Portal.Metadata.(*PortalMetadata).CanUseXChat() {
 		return false, fmt.Errorf("disappearing messages are only supported in encrypted X chats")
 	}
+	if msg.Content.Type != event.DisappearingTypeNone && msg.Content.Type != event.DisappearingTypeAfterRead {
+		return false, fmt.Errorf("unsupported disappearing timer type %q", msg.Content.Type)
+	}
 	timer := msg.Content.Timer.Duration
-	if msg.Content.Type == event.DisappearingTypeNone {
+	if msg.Content.Type == event.DisappearingTypeNone || timer <= 0 {
 		timer = 0
+	} else if !isSupportedXChatDisappearTimer(timer) {
+		return false, fmt.Errorf("unsupported X Chat disappearing timer duration %s", timer)
 	}
 	err := tc.client.SetXChatConversationTTL(ctx, ParsePortalID(msg.Portal.ID), timer)
 	if err != nil {
 		return false, wrapTwitterMatrixError(err)
 	}
-	msg.Portal.Disappear = database.DisappearingSetting{Type: event.DisappearingTypeAfterRead, Timer: timer}
-	if timer == 0 {
-		msg.Portal.Disappear = database.DisappearingSetting{}
-	}
+	msg.Portal.Disappear = xchatDisappearSetting(timer)
 	return true, nil
 }

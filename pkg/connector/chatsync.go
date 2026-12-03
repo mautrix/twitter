@@ -517,7 +517,7 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 		ttlMsec = detail.GroupMetadata.MessageTTLMsec
 	}
 	if ttl, err := strconv.ParseInt(ttlMsec, 10, 64); err == nil {
-		info.Disappear = ptr.Ptr(xchatDisappearSetting(time.Duration(ttl) * time.Millisecond))
+		applyXChatSnapshotDisappearTimer(info, xchatDisappearSetting(time.Duration(ttl)*time.Millisecond), xchatItemMaxSequenceID(item))
 	}
 
 	return info

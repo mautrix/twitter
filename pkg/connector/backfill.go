@@ -520,13 +520,14 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		events = append(events, evt)
 	}
 
+	var newestTTLChange *types.XChatConversationTTLChange
 	for _, evt := range events {
 		if evt.Detail.MessageCreateEvent == nil {
 			nonMessageEventCount++
 			if ttlChange := twittermeow.XChatConversationTTLChangeFromEvent(evt); ttlChange != nil && forward {
-				// Forward backfill can run inside the portal's event handling, so queue the change separately.
-				// Older history pages are skipped: portals without a stored timer sequence would take stale timers from them.
-				go tc.userLogin.QueueRemoteEvent(tc.makeXChatDisappearTimerChange(ttlChange))
+				if newestTTLChange == nil || compareIntStrings(ttlChange.ID, newestTTLChange.ID) > 0 {
+					newestTTLChange = ttlChange
+				}
 			}
 			continue
 		}
@@ -603,6 +604,10 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		if ptr.Val(evt.SequenceId) == "" {
 			advanceCursor(msgID)
 		}
+	}
+	if newestTTLChange != nil {
+		// Forward backfill can run inside the portal's event handling, so queue the newest change separately.
+		go tc.userLogin.QueueRemoteEvent(tc.makeXChatDisappearTimerChange(newestTTLChange))
 	}
 
 	sortBackfillMessages(result.messages)
