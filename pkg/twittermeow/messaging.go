@@ -393,7 +393,7 @@ func (c *Client) SendRawEncryptedMessage(ctx context.Context, conversationID, me
 	pl := payload.NewSendMessageMutationPayload(payload.SendMessageMutationVariables{
 		ConversationID:               conversationID,
 		MessageID:                    messageID,
-		ConversationToken:            conversationToken,
+		ConversationToken:            &conversationToken,
 		EncodedMessageCreateEvent:    encodedMCE,
 		EncodedMessageEventSignature: sigPtr,
 	})
@@ -509,12 +509,14 @@ type SendEncryptedEditOpts struct {
 
 func (c *Client) sendMessageMutation(ctx context.Context, pl *payload.SendMessageMutationPayload) (*response.SendMessageMutationResponse, error) {
 	token, err := c.ensureConversationToken(ctx, pl.Variables.ConversationID)
-	if err != nil {
+	if err != nil && !errors.Is(err, crypto.ErrKeyNotFound) {
 		return nil, fmt.Errorf("get conversation token: %w", err)
 	}
 
 	requestPayload := *pl
-	requestPayload.Variables.ConversationToken = token
+	if token != "" {
+		requestPayload.Variables.ConversationToken = &token
+	}
 
 	jsonBody, err := json.Marshal(&requestPayload)
 	if err != nil {

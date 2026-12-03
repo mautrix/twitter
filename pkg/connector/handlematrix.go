@@ -110,6 +110,16 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 	conversationID := ParsePortalID(msg.Portal.ID)
 	content := msg.Content
 	sendMode := selectMessageSendMode(msg.Portal.Metadata.(*PortalMetadata))
+	if sendMode != messageSendXChatEncrypted && msg.Portal.RoomType == database.RoomTypeDM {
+		otherUserID := dmOtherUserID(msg.Portal.ID, ParseUserLoginID(tc.userLogin.ID))
+		if err := tc.client.CreateXChatDMKey(ctx, conversationID, otherUserID); errors.Is(err, twittermeow.ErrCantDMOnXChat) {
+			zerolog.Ctx(ctx).Debug().Msg("Other user can't be messaged on X Chat, sending without a conversation key")
+		} else if err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to create X Chat conversation key, sending without one")
+		} else {
+			sendMode = messageSendXChatEncrypted
+		}
+	}
 
 	text := content.Body
 	if content.Format == event.FormatHTML {

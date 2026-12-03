@@ -358,8 +358,9 @@ type UserResultsWithPublicKeys struct {
 	Typename string `json:"__typename,omitempty"`
 	RestID   string `json:"rest_id,omitempty"`
 	Result   struct {
-		Typename      string              `json:"__typename,omitempty"`
-		GetPublicKeys GetPublicKeysResult `json:"get_public_keys"`
+		Typename        string                  `json:"__typename,omitempty"`
+		ChatPermissions *XChatUserDMPermissions `json:"chat_permissions,omitempty"`
+		GetPublicKeys   GetPublicKeysResult     `json:"get_public_keys"`
 	} `json:"result,omitempty"`
 }
 
