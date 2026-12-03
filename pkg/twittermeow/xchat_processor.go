@@ -730,10 +730,19 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 					Msg("Ignoring archive change from another user")
 				return nil
 			}
+			var convIDs []string
+			if change.ArchiveConversation != nil {
+				convIDs = change.ArchiveConversation.ConversationIds
+			} else {
+				convIDs = change.UnarchiveConversation.ConversationIds
+			}
+			if len(convIDs) == 0 && ptr.Val(evt.ConversationId) != "" {
+				convIDs = []string{ptr.Val(evt.ConversationId)}
+			}
 			return p.emitEvent(ctx, &types.XChatConversationArchiveChange{
-				ConversationID: ptr.Val(evt.ConversationId),
-				Archived:       change.ArchiveConversation != nil,
-				Timestamp:      ts,
+				ConversationIDs: convIDs,
+				Archived:        change.ArchiveConversation != nil,
+				Timestamp:       ts,
 			})
 		}
 		p.log.Debug().

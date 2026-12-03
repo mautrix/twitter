@@ -80,15 +80,13 @@ func (c *Client) SendXChatMarkConversationUnread(ctx context.Context, conversati
 		return fmt.Errorf("encode signing public key: %w", err)
 	}
 	createdAtMsec := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	relaySource := int32(0)
 	sigVersion := crypto.SignatureVersion7
-	return c.SendXChatPayload(ctx, &payload.Message{MessageEvent: &payload.MessageEvent{
+	return c.sendMessageEventMutation(ctx, &payload.MessageEvent{
 		MessageId:         &messageID,
 		SenderId:          &senderID,
 		ConversationId:    &conversationID,
 		ConversationToken: &conversationToken,
 		CreatedAtMsec:     &createdAtMsec,
-		RelaySource:       &relaySource,
 		Detail: &payload.MessageEventDetail{
 			MarkConversationUnreadEvent: &payload.MarkConversationUnreadEvent{},
 		},
@@ -98,7 +96,7 @@ func (c *Client) SendXChatMarkConversationUnread(ctx context.Context, conversati
 			SignatureVersion: &sigVersion,
 			SigningPublicKey: &signingPublicKey,
 		},
-	}})
+	})
 }
 
 func buildXChatReadReceiptEvent(

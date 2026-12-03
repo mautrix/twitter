@@ -161,7 +161,7 @@ func (tc *TwitterClient) applyPinAtCreation(ctx context.Context, conversationID 
 	}
 	userLocal := info.UserLocal
 	info.ExtraUpdates = bridgev2.MergeExtraUpdaters(info.ExtraUpdates, func(_ context.Context, portal *bridgev2.Portal) bool {
-		if portal.MXID == "" && tc.isConversationPinned(conversationID) {
+		if portal.MXID == "" && tc.connector.Config.PinnedTag != "" && tc.isConversationPinned(conversationID) {
 			userLocal.Tag = ptr.Ptr(tc.connector.Config.PinnedTag)
 		}
 		return false
@@ -196,8 +196,22 @@ func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt
 			removed = append(removed, conversationID)
 		}
 	}
-	addOK := tc.queueUserLocalPortalInfo(ctx, added, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(tc.connector.Config.PinnedTag)}))
-	removeOK := tc.queueUserLocalPortalInfo(ctx, removed, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(event.RoomTag(""))}))
+	addOK, removeOK := true, true
+	if pinnedTag := tc.connector.Config.PinnedTag; pinnedTag != "" {
+		addOK = tc.queueUserLocalPortalInfo(ctx, added, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(pinnedTag)}))
+		unpinTargets := removed
+		if archiveTag := tc.connector.Config.ArchiveTag; archiveTag != "" && len(removed) > 0 {
+			unpinTargets = make([]string, 0, len(removed))
+			for _, conversationID := range removed {
+				up, err := tc.userLogin.Bridge.DB.UserPortal.Get(ctx, tc.userLogin.UserLogin, tc.MakePortalKeyFromID(conversationID))
+				if err == nil && up != nil && ptr.Val(up.Tag) == archiveTag {
+					continue
+				}
+				unpinTargets = append(unpinTargets, conversationID)
+			}
+		}
+		removeOK = tc.queueUserLocalPortalInfo(ctx, unpinTargets, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(event.RoomTag(""))}))
+	}
 	if !addOK || !removeOK {
 		return false
 	}
@@ -221,10 +235,16 @@ func (tc *TwitterClient) handleXChatArchiveChange(ctx context.Context, evt *type
 	if evt.Archived {
 		tag = tc.connector.Config.ArchiveTag
 	}
-	if evt.ConversationID == "" || tc.isConversationPinned(evt.ConversationID) {
+	conversationIDs := make([]string, 0, len(evt.ConversationIDs))
+	for _, conversationID := range evt.ConversationIDs {
+		if conversationID == "" || tc.isConversationPinned(conversationID) {
+			continue
+		}
+		conversationIDs = append(conversationIDs, NormalizeConversationID(conversationID))
+	}
+	if len(conversationIDs) == 0 {
 		return true
 	}
-	conversationIDs := []string{NormalizeConversationID(evt.ConversationID)}
 	return tc.queueUserLocalPortalInfo(ctx, conversationIDs, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: &tag}))
 }
 

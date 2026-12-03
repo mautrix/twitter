@@ -49,11 +49,11 @@ type XChatConversationMuteChange struct {
 
 func (*XChatConversationMuteChange) isTwitterEvent() {}
 
-// XChatConversationArchiveChange is emitted when the user archives or unarchives a conversation on another device.
+// XChatConversationArchiveChange is emitted when the user archives or unarchives conversations on another device.
 type XChatConversationArchiveChange struct {
-	ConversationID string
-	Archived       bool
-	Timestamp      time.Time
+	ConversationIDs []string
+	Archived        bool
+	Timestamp       time.Time
 }
 
 func (*XChatConversationArchiveChange) isTwitterEvent() {}

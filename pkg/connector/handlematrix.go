@@ -1198,10 +1198,21 @@ func (tc *TwitterClient) HandleMatrixMembership(ctx context.Context, msg *bridge
 }
 
 func (tc *TwitterClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomTag) error {
+	pinnedTag := tc.connector.Config.PinnedTag
+	if pinnedTag == "" {
+		return nil
+	}
 	conversationID := ParsePortalID(msg.Portal.ID)
-	_, isFavourite := msg.Content.Tags[event.RoomTagFavourite]
+	_, isPinned := msg.Content.Tags[pinnedTag]
+	if msg.PrevContent != nil {
+		if _, wasPinned := msg.PrevContent.Tags[pinnedTag]; isPinned == wasPinned {
+			return nil
+		}
+	} else if isPinned == tc.isConversationPinned(conversationID) {
+		return nil
+	}
 
-	if isFavourite {
+	if isPinned {
 		return tc.client.SendXChatPinConversation(ctx, conversationID)
 	}
 	return tc.client.SendXChatUnpinConversation(ctx, conversationID)
