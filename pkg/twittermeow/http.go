@@ -105,12 +105,22 @@ func (c *Client) MakeRequestFull(ctx context.Context, params MakeRequestParams) 
 				Dur("duration", dur).
 				Str("response_body", string(respDat)).
 				Msg("Request failed")
-			return nil, respDat, err
+			return resp, respDat, err
 		} else if errors.Is(err, ErrRedirectAttempted) {
 			c.Logger.Err(err).
 				Str("location", resp.Header.Get("Location")).
 				Dur("duration", dur).
 				Msg("Redirect attempted")
+			return resp, nil, err
+		} else if errors.Is(err, ErrAccountAccessRequired) {
+			var loc string
+			if resp != nil {
+				loc = resp.Header.Get("Location")
+			}
+			log.Err(err).
+				Str("location", loc).
+				Dur("duration", dur).
+				Msg("Redirected to account access page")
 			return resp, nil, err
 		} else if attempts > MaxHTTPRetries {
 			log.Err(err).
@@ -222,7 +232,7 @@ func (c *Client) makeRequestDirect(ctx context.Context, params MakeRequestParams
 		}
 	}()
 	if err != nil {
-		if errors.Is(err, ErrRedirectAttempted) {
+		if errors.Is(err, ErrRedirectAttempted) || errors.Is(err, ErrAccountAccessRequired) {
 			return response, nil, err
 		}
 		err = fmt.Errorf("%w: %w", ErrRequestFailed, err)
