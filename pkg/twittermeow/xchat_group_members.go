@@ -237,17 +237,18 @@ func (c *Client) signXChatKeyChange(ctx context.Context, conversationID string, 
 		rotated.key.KeyVersion, base64.RawStdEncoding.EncodeToString(rotated.key.Key))
 }
 
-func (c *Client) CreateXChatDMKey(ctx context.Context, conversationID, otherUserID string) error {
-	members := []string{c.GetCurrentUserID()}
-	if otherUserID != members[0] {
-		members = append(members, otherUserID)
+func (c *Client) CreateXChatDMKey(ctx context.Context, conversationID string) error {
+	selfID := c.GetCurrentUserID()
+	members := slices.Compact(strings.Split(conversationID, ":"))
+	if len(members) > 2 || !slices.Contains(members, selfID) {
+		return fmt.Errorf("%s isn't a DM with the current user", conversationID)
 	}
 	keysResp, err := c.GetPublicKeys(ctx, members)
 	if err != nil {
 		return fmt.Errorf("fetch public keys: %w", err)
 	}
 	if len(members) > 1 && !slices.ContainsFunc(keysResp.Data.UserResultsByRestIDs, func(user response.UserResultsWithPublicKeys) bool {
-		return user.RestID == otherUserID && user.Result.ChatPermissions != nil && user.Result.ChatPermissions.CanDMOnXChat
+		return user.RestID != selfID && user.Result.ChatPermissions != nil && user.Result.ChatPermissions.CanDMOnXChat
 	}) {
 		return ErrCantDMOnXChat
 	}
