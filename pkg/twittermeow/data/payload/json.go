@@ -169,6 +169,15 @@ type AddGroupMembersMutationVariables struct {
 	GroupInviteEnable            any                            `json:"group_invite_enable"`
 }
 
+type AddEncryptedConversationKeysMutationVariables struct {
+	ConversationID              string                         `json:"conversation_id"`
+	ConversationKeyVersion      string                         `json:"conversation_key_version"`
+	ConversationParticipantKeys []GroupParticipantKey          `json:"conversation_participant_keys"`
+	ActionSignatures            []DeleteMessageActionSignature `json:"action_signatures"`
+	TTLMsec                     *string                        `json:"ttl_msec"`
+	RotatedPMKBundle            any                            `json:"rotated_pmk_bundle"`
+}
+
 type GroupKeyRotationData struct {
 	ConversationKeyVersion      string                `json:"conversation_key_version"`
 	ConversationParticipantKeys []GroupParticipantKey `json:"conversation_participant_keys"`
@@ -409,7 +418,7 @@ type PushConfigPayloadWrapper struct {
 type SendMessageMutationVariables struct {
 	ConversationID               string  `json:"conversation_id"`
 	MessageID                    string  `json:"message_id"`
-	ConversationToken            string  `json:"conversation_token"`
+	ConversationToken            *string `json:"conversation_token"`
 	EncodedMessageCreateEvent    string  `json:"encoded_message_create_event"`
 	EncodedMessageEventSignature *string `json:"encoded_message_event_signature,omitempty"`
 }

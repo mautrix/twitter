@@ -26,6 +26,7 @@ var (
 	ErrGroupInviteLinkEnabled = errors.New("changing members isn't supported while the group invite link is on")
 	ErrGroupHasPins           = errors.New("changing members isn't supported while the group has pinned messages")
 	ErrGroupHasDescription    = errors.New("changing members isn't supported while the group has a description")
+	ErrCantDMOnXChat          = errors.New("user can't be messaged on X Chat")
 )
 
 // xchatGroupState is the group state that member changes re-sign and re-encrypt under a new key.
@@ -147,7 +148,29 @@ func (c *Client) rotateXChatGroupKey(ctx context.Context, conversationID string,
 	if err != nil {
 		return nil, fmt.Errorf("fetch member public keys: %w", err)
 	}
-	latest := make(map[string]response.XChatPublicKeyWithMeta, len(finalMembers))
+	rotated, err := newXChatConversationKey(conversationID, state.oldKey, finalMembers, keysResp)
+	if err != nil {
+		return nil, err
+	}
+	if state.hasTitle {
+		encrypted, err := crypto.SecretboxEncrypt(state.title, rotated.key.Key)
+		if err != nil {
+			return nil, fmt.Errorf("encrypt group title: %w", err)
+		}
+		rotated.encTitle = ptr.Ptr(base64.StdEncoding.EncodeToString(encrypted))
+	}
+	if state.avatar != nil {
+		uploaded, err := c.uploadXChatMediaWithKey(ctx, conversationID, fmt.Sprintf("avatar-%s-%s", conversationID, uuid.NewString()), state.avatar, rotated.key)
+		if err != nil {
+			return nil, fmt.Errorf("re-upload group avatar: %w", err)
+		}
+		rotated.avatarURL = ptr.Ptr(fmt.Sprintf("%s/%s/%s", endpoints.XCHAT_MEDIA_BASE_URL, conversationID, uploaded.MediaHashKey))
+	}
+	return rotated, nil
+}
+
+func newXChatConversationKey(conversationID string, oldKey *crypto.ConversationKey, members []string, keysResp *response.GetPublicKeysResponse) (*rotatedGroupKey, error) {
+	latest := make(map[string]response.XChatPublicKeyWithMeta, len(members))
 	for _, user := range keysResp.Data.UserResultsByRestIDs {
 		for _, k := range user.Result.GetPublicKeys.PublicKeysWithTokenMap {
 			current, ok := latest[user.RestID]
@@ -158,12 +181,14 @@ func (c *Client) rotateXChatGroupKey(ctx context.Context, conversationID string,
 	}
 
 	newKey := make([]byte, 32)
-	if _, err = io.ReadFull(rand.Reader, newKey); err != nil {
+	if _, err := io.ReadFull(rand.Reader, newKey); err != nil {
 		return nil, err
 	}
 	version := time.Now().UnixMilli()
-	if oldVersion, err := strconv.ParseInt(state.oldKey.KeyVersion, 10, 64); err == nil && version <= oldVersion {
-		version = oldVersion + 1
+	if oldKey != nil {
+		if oldVersion, err := strconv.ParseInt(oldKey.KeyVersion, 10, 64); err == nil && version <= oldVersion {
+			version = oldVersion + 1
+		}
 	}
 	rotated := &rotatedGroupKey{key: &crypto.ConversationKey{
 		ConversationID: conversationID,
@@ -171,7 +196,7 @@ func (c *Client) rotateXChatGroupKey(ctx context.Context, conversationID string,
 		Key:            newKey,
 		CreatedAt:      time.Now(),
 	}}
-	for _, userID := range finalMembers {
+	for _, userID := range members {
 		pk, ok := latest[userID]
 		if !ok || pk.PublicKey.PublicKey == "" {
 			return nil, fmt.Errorf("no X Chat public key for member %s", userID)
@@ -185,20 +210,6 @@ func (c *Client) rotateXChatGroupKey(ctx context.Context, conversationID string,
 			EncryptedConversationKey: ptr.Ptr(wrapped),
 			PublicKeyVersion:         ptr.Ptr(pk.Version),
 		})
-	}
-	if state.hasTitle {
-		encrypted, err := crypto.SecretboxEncrypt(state.title, newKey)
-		if err != nil {
-			return nil, fmt.Errorf("encrypt group title: %w", err)
-		}
-		rotated.encTitle = ptr.Ptr(base64.StdEncoding.EncodeToString(encrypted))
-	}
-	if state.avatar != nil {
-		uploaded, err := c.uploadXChatMediaWithKey(ctx, conversationID, fmt.Sprintf("avatar-%s-%s", conversationID, uuid.NewString()), state.avatar, rotated.key)
-		if err != nil {
-			return nil, fmt.Errorf("re-upload group avatar: %w", err)
-		}
-		rotated.avatarURL = ptr.Ptr(fmt.Sprintf("%s/%s/%s", endpoints.XCHAT_MEDIA_BASE_URL, conversationID, uploaded.MediaHashKey))
 	}
 	return rotated, nil
 }
@@ -224,6 +235,77 @@ func (c *Client) signXChatKeyChange(ctx context.Context, conversationID string, 
 		},
 	}, "ConversationKeyChangeEvent", conversationID,
 		rotated.key.KeyVersion, base64.RawStdEncoding.EncodeToString(rotated.key.Key))
+}
+
+func (c *Client) CreateXChatDMKey(ctx context.Context, conversationID string) error {
+	selfID := c.GetCurrentUserID()
+	members := slices.Compact(strings.Split(conversationID, ":"))
+	if len(members) > 2 || !slices.Contains(members, selfID) {
+		return fmt.Errorf("%s isn't a DM with the current user", conversationID)
+	}
+	refreshErr := c.RefreshConversationKeys(ctx, conversationID)
+	if existingKey, err := c.keyManager.GetLatestConversationKey(ctx, conversationID); err == nil && existingKey != nil && len(existingKey.Key) > 0 {
+		return nil
+	} else if refreshErr != nil && !errors.Is(refreshErr, response.ErrConversationDataMissing) {
+		return fmt.Errorf("refresh existing conversation keys: %w", refreshErr)
+	} else if err != nil && !errors.Is(err, crypto.ErrKeyNotFound) {
+		return fmt.Errorf("check existing conversation keys: %w", err)
+	}
+	keysResp, err := c.GetPublicKeys(ctx, members)
+	if err != nil {
+		return fmt.Errorf("fetch public keys: %w", err)
+	}
+	if len(members) > 1 {
+		otherID := members[0]
+		if otherID == selfID {
+			otherID = members[1]
+		}
+		canDM, err := c.canDMUserOnXChat(ctx, otherID, keysResp)
+		if err != nil {
+			return err
+		} else if !canDM {
+			return ErrCantDMOnXChat
+		}
+	}
+	rotated, err := newXChatConversationKey(conversationID, nil, members, keysResp)
+	if err != nil {
+		return err
+	}
+	keySig, err := c.signXChatKeyChange(ctx, conversationID, rotated, false)
+	if err != nil {
+		return err
+	}
+	respBody, err := c.postXChatGroupMutation(ctx, endpoints.ADD_CONVERSATION_KEYS_URL,
+		payload.NewGroupMutationPayload("AddEncryptedConversationKeysMutation", "F29KnUNMCNhCDFDgJhdhyA", payload.AddEncryptedConversationKeysMutationVariables{
+			ConversationID:              conversationID,
+			ConversationKeyVersion:      rotated.key.KeyVersion,
+			ConversationParticipantKeys: rotated.variableKeys(),
+			ActionSignatures:            []payload.DeleteMessageActionSignature{*keySig},
+		}))
+	if err != nil {
+		return err
+	} else if err = parseXChatGroupMutationResponse(respBody, "xchat_add_encrypted_conversation_key"); err != nil {
+		return err
+	}
+	return c.keyManager.PutConversationKey(ctx, rotated.key)
+}
+
+func (c *Client) canDMUserOnXChat(ctx context.Context, otherID string, keysResp *response.GetPublicKeysResponse) (bool, error) {
+	for _, user := range keysResp.Data.UserResultsByRestIDs {
+		if user.RestID == otherID && user.Result.ChatPermissions != nil {
+			return user.Result.ChatPermissions.CanDMOnXChat, nil
+		}
+	}
+	usersResp, err := c.GetUsersByIdsForXChat(ctx, payload.NewGetUsersByIdsForXChatVariables([]string{otherID}))
+	if err != nil {
+		return false, fmt.Errorf("fetch DM permissions: %w", err)
+	}
+	for _, r := range usersResp.Data.GetMemberResults.Results {
+		if r.ID == otherID && r.MemberResults != nil && r.MemberResults.Result != nil && r.MemberResults.Result.ChatPermissions != nil {
+			return r.MemberResults.Result.ChatPermissions.CanDMOnXChat, nil
+		}
+	}
+	return false, nil
 }
 
 // AddXChatGroupMembers adds users to an X Chat group, rotating the group key.

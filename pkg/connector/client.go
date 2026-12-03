@@ -55,6 +55,7 @@ type TwitterClient struct {
 
 	pollingChatResyncLast sync.Map
 	dmBlockResyncLast     sync.Map
+	dmKeyCreateFailed     sync.Map
 
 	userLocalLock     sync.Mutex
 	pendingMuteEchoes map[networkid.PortalID][]bool
