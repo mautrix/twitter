@@ -596,6 +596,9 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 	case *types.XChatPinnedConversations:
 		return tc.handleXChatPinnedConversations(ctx, evt)
 
+	case *types.XChatConversationTTLChange:
+		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(tc.makeXChatDisappearTimerChange(evt)))
+
 	case *types.XChatTyping:
 		typingType := bridgev2.TypingTypeText
 		if evt.ActivityType == payload.MessageActivityTypeRecordingVoiceMessage {

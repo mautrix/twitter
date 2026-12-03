@@ -232,6 +232,28 @@ func NewMuteConversationMutationPayload(vars MuteConversationMutationVariables) 
 	}
 }
 
+type ConversationTTLMutationVariables struct {
+	ConversationID   string                         `json:"conversationId"`
+	TTLMsec          string                         `json:"ttlMsec,omitempty"`
+	ActionSignatures []DeleteMessageActionSignature `json:"action_signatures"`
+}
+
+type ConversationTTLMutationPayload struct {
+	OperationName string                           `json:"operationName"`
+	Variables     ConversationTTLMutationVariables `json:"variables"`
+	Extensions    ApolloExtensions                 `json:"extensions"`
+}
+
+func NewConversationTTLMutationPayload(operationName, queryID string, vars ConversationTTLMutationVariables) *ConversationTTLMutationPayload {
+	ext := DefaultApolloExtensions()
+	ext.PersistedQuery.Sha256Hash = queryID
+	return &ConversationTTLMutationPayload{
+		OperationName: operationName,
+		Variables:     vars,
+		Extensions:    ext,
+	}
+}
+
 type AcceptMessageRequestMutationVariables struct {
 	TargetUserID string                        `json:"targetUserId"`
 	SendMCE      *SendMessageMutationVariables `json:"send_mce"`

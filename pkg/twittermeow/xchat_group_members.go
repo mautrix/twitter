@@ -160,7 +160,7 @@ func (c *Client) rotateXChatGroupKey(ctx context.Context, conversationID string,
 		rotated.encTitle = ptr.Ptr(base64.StdEncoding.EncodeToString(encrypted))
 	}
 	if state.avatar != nil {
-		uploaded, err := c.uploadXChatMediaWithKey(ctx, conversationID, fmt.Sprintf("avatar-%s-%s", conversationID, uuid.NewString()), state.avatar, rotated.key)
+		uploaded, err := c.uploadXChatMediaWithKey(ctx, conversationID, fmt.Sprintf("avatar-%s-%s", conversationID, uuid.NewString()), state.avatar, rotated.key, 0)
 		if err != nil {
 			return nil, fmt.Errorf("re-upload group avatar: %w", err)
 		}
