@@ -88,6 +88,25 @@ func selectMessageSendMode(meta *PortalMetadata) messageSendMode {
 	return messageSendREST
 }
 
+const dmKeyCreateRetryInterval = 10 * time.Minute
+
+func (tc *TwitterClient) createDMKey(ctx context.Context, portal *bridgev2.Portal) bool {
+	if last, ok := tc.dmKeyCreateFailed.Load(portal.PortalKey); ok && time.Since(last.(time.Time)) < dmKeyCreateRetryInterval {
+		return false
+	}
+	err := tc.client.CreateXChatDMKey(ctx, ParsePortalID(portal.ID))
+	if err == nil {
+		return true
+	}
+	tc.dmKeyCreateFailed.Store(portal.PortalKey, time.Now())
+	if errors.Is(err, twittermeow.ErrCantDMOnXChat) {
+		zerolog.Ctx(ctx).Debug().Msg("Other user can't be messaged on X Chat, sending without a conversation key")
+	} else {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to create X Chat conversation key, sending without one")
+	}
+	return false
+}
+
 func (tc *TwitterClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
 	if !msg.IsTyping || msg.Type != bridgev2.TypingTypeText || msg.Portal.MessageRequest {
 		return nil
@@ -110,14 +129,8 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 	conversationID := ParsePortalID(msg.Portal.ID)
 	content := msg.Content
 	sendMode := selectMessageSendMode(msg.Portal.Metadata.(*PortalMetadata))
-	if sendMode != messageSendXChatEncrypted && msg.Portal.RoomType == database.RoomTypeDM {
-		if err := tc.client.CreateXChatDMKey(ctx, conversationID); errors.Is(err, twittermeow.ErrCantDMOnXChat) {
-			zerolog.Ctx(ctx).Debug().Msg("Other user can't be messaged on X Chat, sending without a conversation key")
-		} else if err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to create X Chat conversation key, sending without one")
-		} else {
-			sendMode = messageSendXChatEncrypted
-		}
+	if sendMode != messageSendXChatEncrypted && msg.Portal.RoomType == database.RoomTypeDM && tc.createDMKey(ctx, msg.Portal) {
+		sendMode = messageSendXChatEncrypted
 	}
 
 	text := content.Body
