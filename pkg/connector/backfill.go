@@ -588,7 +588,7 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 
 		result.messages = append(result.messages, &bridgev2.BackfillMessage{
 			ConvertedMessage: converted,
-			Sender:           tc.MakeEventSender(msg.MessageData.SenderID),
+			Sender:           tc.makeMessageEventSender(&msg.MessageData),
 			ID:               MakeMessageID(msgID),
 			TxnID:            networkid.TransactionID(msgID),
 			Timestamp:        ts,

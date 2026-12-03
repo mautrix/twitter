@@ -104,11 +104,24 @@ func (evt *undecryptableNoticeEvent) PostHandle(ctx context.Context, portal *bri
 	}
 }
 
+// XChat's service account sends some av_call_* entries; post those as the bridge bot so no stray ghost joins.
+const xchatServiceAccountUserID = "1928879631526141952"
+
+func (tc *TwitterClient) makeMessageEventSender(data *types.MessageData) bridgev2.EventSender {
+	if data != nil && data.Notice != nil && (data.SenderID == "" || data.SenderID == xchatServiceAccountUserID) {
+		return bridgev2.EventSender{}
+	}
+	return tc.MakeEventSender(data.SenderID)
+}
+
 func dedupeUndecryptableNotices(ctx context.Context, portal *bridgev2.Portal, resp *bridgev2.FetchMessagesResponse) {
-	if resp == nil {
+	if resp == nil || portal == nil {
 		return
 	}
-	meta := portal.Metadata.(*PortalMetadata)
+	meta, ok := portal.Metadata.(*PortalMetadata)
+	if !ok || meta == nil {
+		return
+	}
 	var keyVersions []string
 	resp.Messages = slices.DeleteFunc(resp.Messages, func(msg *bridgev2.BackfillMessage) bool {
 		keyVersion := undecryptableNoticeKeyVersion(msg)
@@ -123,7 +136,11 @@ func dedupeUndecryptableNotices(ctx context.Context, portal *bridgev2.Portal, re
 	if len(keyVersions) == 0 {
 		return
 	}
+	prevCallback := resp.CompleteCallback
 	resp.CompleteCallback = func() {
+		if prevCallback != nil {
+			prevCallback()
+		}
 		changed := false
 		for _, msg := range resp.Messages {
 			keyVersion := undecryptableNoticeKeyVersion(msg)

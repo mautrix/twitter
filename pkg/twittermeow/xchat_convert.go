@@ -119,10 +119,14 @@ func ConvertXChatNoticeEntry(evt *payload.MessageEvent, contents *payload.Messag
 }
 
 func ConvertXChatUndecryptableNotice(evt *payload.MessageEvent) *types.Message {
+	var keyVersion string
+	if evt != nil && evt.Detail != nil && evt.Detail.MessageCreateEvent != nil {
+		keyVersion = ptr.Val(evt.Detail.MessageCreateEvent.ConversationKeyVersion)
+	}
 	return newXChatNoticeMessage(evt, &types.MessageNotice{
 		Type:       types.MessageNoticeUndecryptable,
 		SenderID:   ptr.Val(evt.SenderId),
-		KeyVersion: ptr.Val(evt.Detail.MessageCreateEvent.ConversationKeyVersion),
+		KeyVersion: keyVersion,
 	}, "")
 }
 

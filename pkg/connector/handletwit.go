@@ -331,7 +331,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				},
 				PortalKey:    portalKey,
 				CreatePortal: false, // Portal should already exist from initial sync
-				Sender:       tc.MakeEventSender(evt.MessageData.SenderID),
+				Sender:       tc.makeMessageEventSender(&evt.MessageData),
 				StreamOrder:  streamOrder,
 				Timestamp:    methods.ParseMsecTimestamp(evt.Time),
 			},
