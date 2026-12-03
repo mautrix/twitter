@@ -84,6 +84,16 @@ type SendMessageMutationResponse struct {
 	} `json:"errors,omitempty"`
 }
 
+type SendMessageEventMutationResponse struct {
+	Data struct {
+		XChatSendMessageEvent struct {
+			Typename            string `json:"__typename,omitempty"`
+			EncodedMessageEvent string `json:"encoded_message_event,omitempty"`
+			ErrorCode           string `json:"error_code,omitempty"`
+		} `json:"xchat_send_message_event,omitempty"`
+	} `json:"data,omitempty"`
+}
+
 type GetDMUserUpdatesResponse struct {
 	UserEvents *TwitterInboxData `json:"user_events,omitempty"`
 }

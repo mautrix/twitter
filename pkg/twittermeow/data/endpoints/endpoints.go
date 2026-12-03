@@ -41,6 +41,7 @@ const (
 	SEND_TYPING_NOTIFICATION           = BASE_URL + "/i/api/graphql/HL96-xZ3Y81IEzAdczDokg/useTypingNotifierMutation"
 	GENERATE_XCHAT_TOKEN_MUTATION_URL  = API_BASE_URL + "/graphql/Qh3fZRjPPtPoHYR_2sCZsA/GenerateXChatTokenMutation"
 	SEND_MESSAGE_MUTATION_URL          = API_BASE_URL + "/graphql/TWRPP7gnKwV_R8-tE-Dd3Q/SendMessageCreateMutation"
+	SEND_MESSAGE_EVENT_MUTATION_URL    = API_BASE_URL + "/graphql/G7WwJGKvTBVb-BXhZNSVMw/SendMessageEventMutation"
 	DELETE_MESSAGE_MUTATION_URL        = API_BASE_URL + "/graphql/4gsDQKEmYkOtvsSIpHXdQA/DeleteMessageMutation"
 	EDIT_GROUP_CONVERSATION_URL        = API_BASE_URL + "/graphql/r2vVejQICfaWiPDV_5p44A/EditGroupConversationMutation"
 	ADD_GROUP_ADMIN_URL                = API_BASE_URL + "/graphql/1RrduaHSFpenZuOQzgSZqA/AddAsAdminMutation"

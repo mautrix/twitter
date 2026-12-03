@@ -2,6 +2,7 @@ package twittermeow
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -553,6 +554,45 @@ func (c *Client) sendMessageMutation(ctx context.Context, pl *payload.SendMessag
 		return nil, XChatSendFailure{Type: payload.FailureType(ptr.Val(evt.Detail.MessageFailureEvent.FailureType))}
 	}
 	return &resp, nil
+}
+
+func (c *Client) sendMessageEventMutation(ctx context.Context, event *payload.MessageEvent) error {
+	data, err := payload.Encode(event)
+	if err != nil {
+		return fmt.Errorf("thrift encode: %w", err)
+	}
+	jsonBody, err := json.Marshal(payload.NewSendMessageEventMutationPayload(base64.StdEncoding.EncodeToString(data)))
+	if err != nil {
+		return err
+	}
+	_, respBody, err := c.makeAPIRequest(ctx, apiRequestOpts{
+		URL:            endpoints.SEND_MESSAGE_EVENT_MUTATION_URL,
+		Method:         http.MethodPost,
+		WithClientUUID: true,
+		Origin:         endpoints.BASE_URL,
+		ContentType:    types.ContentTypeJSON,
+		Body:           jsonBody,
+	})
+	if err != nil {
+		return err
+	}
+	resp, err := decodeXChatQueryResponse[response.SendMessageEventMutationResponse](respBody, "SendMessageEventMutation")
+	if err != nil {
+		return err
+	}
+	result := resp.Data.XChatSendMessageEvent
+	if result.ErrorCode != "" {
+		return fmt.Errorf("send message event mutation returned error code %s", result.ErrorCode)
+	} else if result.EncodedMessageEvent == "" {
+		return nil
+	}
+	evt, err := DecodeSendMessageMutationMessageEvent(result.EncodedMessageEvent)
+	if err != nil {
+		return fmt.Errorf("decode send message event mutation response: %w", err)
+	} else if evt.Detail != nil && evt.Detail.MessageFailureEvent != nil {
+		return XChatSendFailure{Type: payload.FailureType(ptr.Val(evt.Detail.MessageFailureEvent.FailureType))}
+	}
+	return nil
 }
 
 func (c *Client) sendBuiltMessage(ctx context.Context, builder *crypto.MessageBuilder, conversationID, messageID string) (*response.SendMessageMutationResponse, error) {
