@@ -1208,7 +1208,8 @@ func (tc *TwitterClient) HandleRoomTag(ctx context.Context, msg *bridgev2.Matrix
 		if _, wasPinned := msg.PrevContent.Tags[pinnedTag]; isPinned == wasPinned {
 			return nil
 		}
-	} else if isPinned == tc.isConversationPinned(conversationID) {
+	}
+	if isPinned == tc.isConversationPinned(conversationID) {
 		return nil
 	}
 

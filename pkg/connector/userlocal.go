@@ -200,7 +200,7 @@ func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt
 	if pinnedTag := tc.connector.Config.PinnedTag; pinnedTag != "" {
 		addOK = tc.queueUserLocalPortalInfo(ctx, added, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(pinnedTag)}))
 		unpinTargets := removed
-		if archiveTag := tc.connector.Config.ArchiveTag; archiveTag != "" && len(removed) > 0 {
+		if archiveTag := tc.effectiveArchiveTag(); archiveTag != "" && len(removed) > 0 {
 			unpinTargets = make([]string, 0, len(removed))
 			for _, conversationID := range removed {
 				up, err := tc.userLogin.Bridge.DB.UserPortal.Get(ctx, tc.userLogin.UserLogin, tc.MakePortalKeyFromID(conversationID))
@@ -227,13 +227,22 @@ func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt
 	return true
 }
 
+func (tc *TwitterClient) effectiveArchiveTag() event.RoomTag {
+	archiveTag := tc.connector.Config.ArchiveTag
+	if archiveTag == "" || archiveTag == tc.connector.Config.PinnedTag {
+		return ""
+	}
+	return archiveTag
+}
+
 func (tc *TwitterClient) handleXChatArchiveChange(ctx context.Context, evt *types.XChatConversationArchiveChange) bool {
-	if tc.connector.Config.ArchiveTag == "" {
+	archiveTag := tc.effectiveArchiveTag()
+	if archiveTag == "" {
 		return true
 	}
 	var tag event.RoomTag
 	if evt.Archived {
-		tag = tc.connector.Config.ArchiveTag
+		tag = archiveTag
 	}
 	conversationIDs := make([]string, 0, len(evt.ConversationIDs))
 	for _, conversationID := range evt.ConversationIDs {
