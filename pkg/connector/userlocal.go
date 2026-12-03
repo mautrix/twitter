@@ -149,6 +149,31 @@ func (tc *TwitterClient) isConversationPinned(conversationID string) bool {
 	return slices.Contains(meta.PinnedConversationIDs, NormalizeConversationID(conversationID))
 }
 
+func (tc *TwitterClient) setConversationPinnedLocal(ctx context.Context, conversationID string, pinned bool) {
+	meta := tc.loginMetadata()
+	if meta == nil {
+		return
+	}
+	normalized := NormalizeConversationID(conversationID)
+	tc.userLocalLock.Lock()
+	defer tc.userLocalLock.Unlock()
+	idx := slices.Index(meta.PinnedConversationIDs, normalized)
+	if pinned {
+		if idx >= 0 {
+			return
+		}
+		meta.PinnedConversationIDs = append(meta.PinnedConversationIDs, normalized)
+	} else {
+		if idx < 0 {
+			return
+		}
+		meta.PinnedConversationIDs = slices.Delete(meta.PinnedConversationIDs, idx, idx+1)
+	}
+	if err := tc.userLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save local pinned conversation state")
+	}
+}
+
 // applyPinAtCreation tags a new room from the pinned list. ExtraUpdates runs in the portal event loop right
 // before bridgev2 applies UserLocal to a new room, so the list read here includes snapshots handled while
 // the room was being created.

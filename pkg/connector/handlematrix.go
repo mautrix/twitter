@@ -1213,10 +1213,17 @@ func (tc *TwitterClient) HandleRoomTag(ctx context.Context, msg *bridgev2.Matrix
 		return nil
 	}
 
+	var err error
 	if isPinned {
-		return tc.client.SendXChatPinConversation(ctx, conversationID)
+		err = tc.client.SendXChatPinConversation(ctx, conversationID)
+	} else {
+		err = tc.client.SendXChatUnpinConversation(ctx, conversationID)
 	}
-	return tc.client.SendXChatUnpinConversation(ctx, conversationID)
+	if err != nil {
+		return err
+	}
+	tc.setConversationPinnedLocal(ctx, conversationID, isPinned)
+	return nil
 }
 
 func (tc *TwitterClient) HandleMarkedUnread(ctx context.Context, msg *bridgev2.MatrixMarkedUnread) error {
