@@ -1074,13 +1074,18 @@ func (p *XChatEventProcessor) processConversationKeyChange(ctx context.Context, 
 		return errors.New("current user ID is empty while handling XChat key change")
 	}
 
-	var ourEncryptedKey string
+	var ourEncryptedKey, ourPublicKeyVersion string
+	ownKeyCount := 0
 
 	for _, pk := range ckce.ConversationParticipantKeys {
-		if ptr.Val(pk.UserId) == ownUserID {
+		if ptr.Val(pk.UserId) != ownUserID {
+			continue
+		}
+		ownKeyCount++
+		if ourEncryptedKey == "" {
 			ourEncryptedKey = ptr.Val(pk.EncryptedConversationKey)
+			ourPublicKeyVersion = ptr.Val(pk.PublicKeyVersion)
 			p.log.Info().Msg("Found encrypted key for current user")
-			break
 		}
 	}
 
@@ -1097,6 +1102,9 @@ func (p *XChatEventProcessor) processConversationKeyChange(ctx context.Context, 
 		p.log.Warn().Err(err).
 			Str("conversation_id", conversationID).
 			Str("key_version", newKeyVersion).
+			Str("public_key_version", ourPublicKeyVersion).
+			Str("own_public_key_version", signingKey.KeyVersion).
+			Int("own_participant_keys", ownKeyCount).
 			Msg("Conversation key in key change event is not encrypted for our key pair")
 		return nil
 	} else if err != nil {

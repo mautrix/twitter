@@ -354,11 +354,16 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 			continue
 		}
 
-		var ourEncryptedKey string
+		var ourEncryptedKey, ourPublicKeyVersion string
+		ownKeyCount := 0
 		for _, pk := range ckce.ConversationParticipantKeys {
-			if ptr.Val(pk.UserId) == ownUserID {
+			if ptr.Val(pk.UserId) != ownUserID {
+				continue
+			}
+			ownKeyCount++
+			if ourEncryptedKey == "" {
 				ourEncryptedKey = ptr.Val(pk.EncryptedConversationKey)
-				break
+				ourPublicKeyVersion = ptr.Val(pk.PublicKeyVersion)
 			}
 		}
 		if ourEncryptedKey == "" {
@@ -367,8 +372,11 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 
 		keyVersion := ptr.Val(ckce.ConversationKeyVersion)
 		convKeyBytes, err := crypto.UnwrapConversationKey(ourEncryptedKey, signingKey.DecryptKeyB64)
-		if errors.Is(err, crypto.ErrKeyNotForUs) && keyVersion != "" {
-			err = keyNotForUsError{keyVersion: keyVersion, err: err}
+		if errors.Is(err, crypto.ErrKeyNotForUs) {
+			err = fmt.Errorf("public key version %q, own public key version %q, %d keys for us: %w", ourPublicKeyVersion, signingKey.KeyVersion, ownKeyCount, err)
+			if keyVersion != "" {
+				err = keyNotForUsError{keyVersion: keyVersion, err: err}
+			}
 		}
 		if err != nil {
 			eventErrs = append(eventErrs, fmt.Errorf("unwrap conversation key event %d: %w", index, err))
