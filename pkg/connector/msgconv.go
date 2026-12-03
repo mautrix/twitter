@@ -44,6 +44,7 @@ import (
 
 	"go.mau.fi/mautrix-twitter/pkg/connector/twitterfmt"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
 )
@@ -392,11 +393,12 @@ func removeEntityLinkFromText(msgPart *bridgev2.ConvertedMessagePart, indices []
 	}
 
 	start, end := indices[0], indices[1]
-	if start <= 0 || end <= start || end > len(msgPart.Content.Body) {
+	body := []rune(msgPart.Content.Body)
+	if start <= 0 || end <= start || end > len(body) {
 		return
 	}
 
-	msgPart.Content.Body = msgPart.Content.Body[:start-1] + msgPart.Content.Body[end:]
+	msgPart.Content.Body = string(body[:start-1]) + string(body[end:])
 }
 
 func (tc *TwitterClient) getDisplayNameForUser(ctx context.Context, userID string) string {
@@ -632,7 +634,10 @@ func (tc *TwitterClient) twitterAttachmentToMatrix(ctx context.Context, portal *
 			Content: &content,
 		}, []int{0, 0}, nil
 	} else {
-		return nil, nil, fmt.Errorf("unsupported attachment type")
+		if attachment.XChatKind == "" {
+			return nil, nil, fmt.Errorf("unsupported attachment type")
+		}
+		return nil, nil, fmt.Errorf("unsupported attachment type %q", attachment.XChatKind)
 	}
 
 	content := event.MessageEventContent{
@@ -674,7 +679,7 @@ func (tc *TwitterClient) twitterAttachmentToMatrix(ctx context.Context, portal *
 		Bool("use_xchat_path", useXChatMedia).
 		Msg("Media download decision")
 
-	handled, err := tc.tryHandleXChatMedia(ctx, portal, intent, msg, attachmentInfo, attachmentURL, audioOnly, &content, canUseXChat)
+	handled, err := tc.tryHandleXChatMedia(ctx, portal, intent, msg, attachmentInfo, attachment.XChatKeyInfo, attachmentURL, audioOnly, &content, canUseXChat)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -747,8 +752,9 @@ func normalizeMediaURL(raw string) string {
 		return trimmed
 	}
 	if strings.HasPrefix(trimmed, "http://") {
-		if isPublicCDNURL(trimmed) {
-			return "https://" + strings.TrimPrefix(trimmed, "http://")
+		upgraded := "https://" + strings.TrimPrefix(trimmed, "http://")
+		if twittermeow.IsPublicCDNURL(trimmed) || twittermeow.IsXURL(upgraded) {
+			return upgraded
 		}
 		return trimmed
 	}
@@ -855,6 +861,7 @@ func (tc *TwitterClient) tryHandleXChatMedia(
 	intent bridgev2.MatrixAPI,
 	msg *types.MessageData,
 	attachmentInfo *types.AttachmentInfo,
+	keyInfo *crypto.AttachmentKeyInfo,
 	attachmentURL string,
 	audioOnly bool,
 	content *event.MessageEventContent,
@@ -878,14 +885,15 @@ func (tc *TwitterClient) tryHandleXChatMedia(
 			ConversationID: conversationID,
 			MediaHashKey:   attachmentInfo.MediaHashKey,
 			KeyVersion:     msg.ConversationKeyVersion,
+			KeyInfo:        keyInfo,
 		})
 		var err error
 		content.URL, err = tc.connector.br.Matrix.GenerateContentURI(ctx, encMediaID)
-		if err != nil {
-			return true, fmt.Errorf("failed to generate direct media URI: %w", err)
+		if err == nil {
+			addFileExtension(&content.Body, content.Info.MimeType)
+			return true, nil
 		}
-		addFileExtension(&content.Body, content.Info.MimeType)
-		return true, nil
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to generate XChat direct media URI, uploading instead")
 	}
 
 	if !canUseXChat {
@@ -896,7 +904,7 @@ func (tc *TwitterClient) tryHandleXChatMedia(
 	}
 
 	err := tc.uploadMediaReader(ctx, portal, intent, content, -1, audioOnly, func(writer io.Writer) error {
-		size, err := tc.client.DownloadXChatMedia(ctx, conversationID, attachmentInfo.MediaHashKey, msg.ConversationKeyVersion, writer)
+		size, err := tc.client.DownloadXChatMedia(ctx, conversationID, attachmentInfo.MediaHashKey, msg.ConversationKeyVersion, keyInfo, writer)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrFailedToDownload, err)
 		}
@@ -962,15 +970,17 @@ func downloadFile(ctx context.Context, cli *twittermeow.Client, url string) (*ht
 		return nil, fmt.Errorf("failed to prepare request: %w", err)
 	}
 
-	if isPublicCDNURL(url) {
+	if twittermeow.IsPublicCDNURL(url) {
 		// Public CDN URLs use minimal headers - no auth, no Origin/Referer
 		req.Header.Set("User-Agent", cli.GetUserAgent())
 		req.Header.Set("Accept", "*/*")
-	} else {
+	} else if twittermeow.IsXURL(url) {
 		// Authenticated requests use full headers with cookies
 		headers := cli.GetBaseHeaders()
 		headers.Set("Cookie", cli.GetCookieString())
 		req.Header = headers
+	} else {
+		return nil, fmt.Errorf("refusing to download media from non-X URL %q", url)
 	}
 
 	getResp, err := cli.HTTP.Do(req)
@@ -984,13 +994,6 @@ func downloadFile(ctx context.Context, cli *twittermeow.Client, url string) (*ht
 		return nil, fmt.Errorf("unexpected HTTP %d", getResp.StatusCode)
 	}
 	return getResp, nil
-}
-
-// isPublicCDNURL returns true for Twitter CDN URLs that don't require authentication.
-func isPublicCDNURL(url string) bool {
-	return strings.Contains(url, "pbs.twimg.com") ||
-		strings.Contains(url, "abs.twimg.com") ||
-		strings.Contains(url, "video.twimg.com")
 }
 
 func (tc *TwitterClient) attachmentCardToMatrix(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, attachment *types.Attachment, urls []types.URLs, keyVersion string) *event.BeeperLinkPreview {
@@ -1014,7 +1017,7 @@ func (tc *TwitterClient) attachmentCardToMatrix(ctx context.Context, portal *bri
 	if attachment.URLBannerMediaHashKey != "" && portal.Metadata.(*PortalMetadata).CanUseXChat() {
 		var err error
 		preview.ImageURL, _, err = intent.UploadMediaStream(ctx, portal.MXID, -1, false, func(file io.Writer) (*bridgev2.FileStreamResult, error) {
-			size, err := tc.client.DownloadXChatMedia(ctx, ParsePortalID(portal.ID), attachment.URLBannerMediaHashKey, keyVersion, file)
+			size, err := tc.client.DownloadXChatMedia(ctx, ParsePortalID(portal.ID), attachment.URLBannerMediaHashKey, keyVersion, attachment.XChatKeyInfo, file)
 			if err != nil {
 				return nil, err
 			}

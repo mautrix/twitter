@@ -48,18 +48,18 @@ func TestBuildXChatReadReceiptEventUsesCurrentWireFormat(t *testing.T) {
 	if got := ptr.Val(evt.CreatedAtMsec); got != "1784086879919" {
 		t.Fatalf("CreatedAtMsec = %q", got)
 	}
-	if got := ptr.Val(evt.PreviousSequenceId); got != "2077236977481687040" {
-		t.Fatalf("PreviousSequenceId = %q", got)
+	if evt.PreviousSequenceId != nil {
+		t.Fatalf("PreviousSequenceId = %q, want unset", *evt.PreviousSequenceId)
 	}
-	if got := ptr.Val(evt.RelaySource); got != 0 {
-		t.Fatalf("RelaySource = %d", got)
+	if evt.RelaySource != nil {
+		t.Fatalf("RelaySource = %d, want unset", *evt.RelaySource)
 	}
 	read := evt.Detail.MarkConversationReadEvent
 	if got := ptr.Val(read.SeenAtMillis); got != 1784086876864 {
 		t.Fatalf("SeenAtMillis = %d", got)
 	}
-	if read.IsGrok == nil || *read.IsGrok {
-		t.Fatalf("IsGrok = %v, want false", read.IsGrok)
+	if read.IsGrok != nil {
+		t.Fatalf("IsGrok = %v, want unset", *read.IsGrok)
 	}
 	sig := evt.MessageEventSignature
 	if got := ptr.Val(sig.SignatureVersion); got != crypto.SignatureVersion7 {

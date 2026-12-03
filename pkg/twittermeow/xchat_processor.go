@@ -52,9 +52,28 @@ type XChatEventProcessor struct {
 	unresolvedConversationGaps map[string]struct{}
 	maxHandledSequenceID       string
 	checkpointPublicationHolds int
+	recentHandledSequences     map[string]struct{}
+	recentHandledSequenceOrder []string
 
 	unsupportedEncryptionLogged sync.Map
+
+	keyRefreshLock sync.Mutex
+	keyRefreshes   map[string]*keyRefresh
 }
+
+// keyRefresh shares one conversation data fetch per missing key version across concurrent and replayed messages.
+type keyRefresh struct {
+	done       chan struct{}
+	notForUs   bool
+	refreshErr error
+	err        error
+	at         time.Time
+}
+
+const (
+	failedKeyRefreshTTL  = 30 * time.Second
+	keyRefreshCacheLimit = 1024
+)
 
 func newXChatEventProcessor(client *Client) *XChatEventProcessor {
 	return &XChatEventProcessor{
@@ -64,6 +83,8 @@ func newXChatEventProcessor(client *Client) *XChatEventProcessor {
 		catchupGeneration:          make(map[string]uint64),
 		unresolvedConversationGaps: make(map[string]struct{}),
 		failedEvents:               make(map[string]string),
+		recentHandledSequences:     make(map[string]struct{}),
+		keyRefreshes:               make(map[string]*keyRefresh),
 	}
 }
 
@@ -72,6 +93,81 @@ func (p *XChatEventProcessor) emitKeyNotForUsNotice(ctx context.Context, evt *pa
 		return nil
 	}
 	return p.emitEvent(ctx, ConvertXChatUndecryptableNotice(evt))
+}
+
+func (p *XChatEventProcessor) refreshMissingKey(ctx context.Context, conversationID, keyVersion string) (notForUs bool, refreshErr, err error) {
+	cacheKey := conversationID + "|" + keyVersion
+	p.keyRefreshLock.Lock()
+	refresh := p.keyRefreshes[cacheKey]
+	for refresh != nil && (refresh.notForUs || refresh.at.IsZero() || time.Since(refresh.at) <= failedKeyRefreshTTL) {
+		p.keyRefreshLock.Unlock()
+		select {
+		case <-refresh.done:
+		case <-ctx.Done():
+			return false, ctx.Err(), ctx.Err()
+		}
+		p.keyRefreshLock.Lock()
+		if p.keyRefreshes[cacheKey] == refresh || (!errors.Is(refresh.err, context.Canceled) && !errors.Is(refresh.err, context.DeadlineExceeded)) {
+			p.keyRefreshLock.Unlock()
+			return refresh.notForUs, refresh.refreshErr, refresh.err
+		}
+		refresh = p.keyRefreshes[cacheKey]
+	}
+	if len(p.keyRefreshes) >= keyRefreshCacheLimit {
+		p.evictKeyRefreshesLocked()
+	}
+	refresh = &keyRefresh{done: make(chan struct{})}
+	p.keyRefreshes[cacheKey] = refresh
+	p.keyRefreshLock.Unlock()
+
+	defer func() {
+		p.keyRefreshLock.Lock()
+		refresh.notForUs, refresh.refreshErr, refresh.err, refresh.at = notForUs, refreshErr, err, time.Now()
+		if (!notForUs && err == nil) || ctx.Err() != nil {
+			if p.keyRefreshes[cacheKey] == refresh {
+				delete(p.keyRefreshes, cacheKey)
+			}
+		}
+		close(refresh.done)
+		p.keyRefreshLock.Unlock()
+	}()
+	return p.fetchMissingKey(ctx, conversationID, keyVersion)
+}
+
+func (p *XChatEventProcessor) evictKeyRefreshesLocked() {
+	maps.DeleteFunc(p.keyRefreshes, func(_ string, refresh *keyRefresh) bool {
+		return !refresh.at.IsZero() && !refresh.notForUs && time.Since(refresh.at) > failedKeyRefreshTTL
+	})
+	for cacheKey, refresh := range p.keyRefreshes {
+		if len(p.keyRefreshes) < keyRefreshCacheLimit {
+			break
+		} else if !refresh.at.IsZero() {
+			delete(p.keyRefreshes, cacheKey)
+		}
+	}
+}
+
+func (p *XChatEventProcessor) fetchMissingKey(ctx context.Context, conversationID, keyVersion string) (notForUs bool, refreshErr, err error) {
+	refreshErr = p.client.RefreshConversationKeys(ctx, conversationID)
+	if refreshErr != nil {
+		p.log.Warn().Err(refreshErr).
+			Str("conversation_id", conversationID).
+			Msg("Failed to refresh conversation keys")
+	}
+	// A refresh can store the requested key even if another key-change event
+	// on the same response was malformed, so always retry the local lookup.
+	convKey, err := p.client.keyManager.GetConversationKey(ctx, conversationID, keyVersion)
+	if err == nil && (convKey == nil || len(convKey.Key) == 0) {
+		err = crypto.ErrKeyNotFound
+	}
+	if err == nil {
+		return false, refreshErr, nil
+	} else if errors.Is(err, crypto.ErrKeyNotForUs) {
+		return true, refreshErr, crypto.ErrKeyNotForUs
+	} else if refreshErr != nil {
+		err = errors.Join(err, refreshErr)
+	}
+	return false, refreshErr, err
 }
 
 // SetFailedEventPersistence restores durable failures before the first connection.
@@ -93,6 +189,8 @@ func (p *XChatEventProcessor) SetFailedEventPersistence(failed map[string]string
 }
 
 var ErrXChatFailurePersistence = errors.New("failed to persist XChat event failure state")
+
+const recentHandledSequenceLimit = 256
 
 func (p *XChatEventProcessor) FailedEventPersistenceError() error {
 	p.sequenceStateLock.Lock()
@@ -249,23 +347,23 @@ func (p *XChatEventProcessor) MarkReconnected() {
 	p.sequenceStateLock.Lock()
 	p.reconnectGeneration++
 	p.sequenceStateLock.Unlock()
+	p.keyRefreshLock.Lock()
+	maps.DeleteFunc(p.keyRefreshes, func(_ string, refresh *keyRefresh) bool { return !refresh.at.IsZero() && !refresh.notForUs })
+	p.keyRefreshLock.Unlock()
 }
 
-func (p *XChatEventProcessor) needsConversationCatchup(conversationID, previousSequenceID string) bool {
+func (p *XChatEventProcessor) needsConversationCatchup(conversationID, previousSequenceID string) (needed, previousUnhandled bool) {
 	if conversationID == "" {
-		return false
+		return false, false
 	}
 	p.sequenceStateLock.Lock()
 	defer p.sequenceStateLock.Unlock()
-	if _, unresolved := p.unresolvedConversationGaps[conversationID]; unresolved {
-		return true
-	}
-	if p.catchupGeneration[conversationID] < p.reconnectGeneration {
-		return true
-	}
 	lastSequenceID := p.lastConversationSequence[conversationID]
-	return previousSequenceID != "" && lastSequenceID != "" &&
-		compareXChatSequenceIDs(previousSequenceID, lastSequenceID) > 0
+	_, handled := p.recentHandledSequences[previousSequenceID]
+	previousUnhandled = previousSequenceID != "" && !handled &&
+		(lastSequenceID == "" || compareXChatSequenceIDs(previousSequenceID, lastSequenceID) > 0)
+	_, unresolved := p.unresolvedConversationGaps[conversationID]
+	return unresolved || p.catchupGeneration[conversationID] < p.reconnectGeneration || previousUnhandled, previousUnhandled
 }
 
 func (p *XChatEventProcessor) markConversationCaughtUp(conversationID string) {
@@ -303,6 +401,19 @@ func (p *XChatEventProcessor) SequenceCheckpointBlocked() bool {
 	p.sequenceStateLock.Lock()
 	defer p.sequenceStateLock.Unlock()
 	return len(p.unresolvedConversationGaps) > 0 || len(p.failedEvents) > 0
+}
+
+func (p *XChatEventProcessor) CheckpointBlockers() (failedEvents, failedConversations, unresolvedGaps int, oldestFailedSequenceID string) {
+	p.sequenceStateLock.Lock()
+	defer p.sequenceStateLock.Unlock()
+	conversations := make(map[string]struct{}, len(p.failedEvents))
+	for sequenceID, conversationID := range p.failedEvents {
+		conversations[conversationID] = struct{}{}
+		if oldestFailedSequenceID == "" || compareXChatSequenceIDs(sequenceID, oldestFailedSequenceID) < 0 {
+			oldestFailedSequenceID = sequenceID
+		}
+	}
+	return len(p.failedEvents), len(conversations), len(p.unresolvedConversationGaps), oldestFailedSequenceID
 }
 
 // ConversationGapUnresolved reports whether this conversation is preventing
@@ -346,6 +457,8 @@ func (p *XChatEventProcessor) ResetSequenceState() {
 	p.reconnectGeneration = 0
 	p.maxHandledSequenceID = ""
 	p.checkpointPublicationHolds = 0
+	p.recentHandledSequences = make(map[string]struct{})
+	p.recentHandledSequenceOrder = nil
 	p.sequenceStateLock.Unlock()
 }
 
@@ -381,6 +494,14 @@ func (p *XChatEventProcessor) recordHandledSequence(conversationID, sequenceID s
 	}
 	if sequenceID != "" && compareXChatSequenceIDs(sequenceID, p.maxHandledSequenceID) > 0 {
 		p.maxHandledSequenceID = sequenceID
+	}
+	if _, seen := p.recentHandledSequences[sequenceID]; sequenceID != "" && !seen {
+		p.recentHandledSequences[sequenceID] = struct{}{}
+		p.recentHandledSequenceOrder = append(p.recentHandledSequenceOrder, sequenceID)
+		if len(p.recentHandledSequenceOrder) > recentHandledSequenceLimit {
+			delete(p.recentHandledSequences, p.recentHandledSequenceOrder[0])
+			p.recentHandledSequenceOrder = p.recentHandledSequenceOrder[1:]
+		}
 	}
 	checkpointSequenceID := ""
 	callback := p.sequenceIDCallback
@@ -505,7 +626,23 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 			p.markConversationGapUnresolved(conversationID)
 		}
 	}()
-	if allowGapCatchup && p.needsConversationCatchup(conversationID, previousSequenceID) && p.gapHandler != nil {
+	needsCatchup, previousUnhandled := false, false
+	if allowGapCatchup && p.gapHandler != nil {
+		needsCatchup, previousUnhandled = p.needsConversationCatchup(conversationID, previousSequenceID)
+	}
+	if previousUnhandled {
+		// The missed event may belong to any conversation, so every conversation re-verifies like after a reconnect.
+		p.sequenceStateLock.Lock()
+		p.reconnectGeneration++
+		p.sequenceStateLock.Unlock()
+	}
+	if needsCatchup && p.messageKeyMissing(ctx, evt) {
+		p.markConversationGapUnresolved(conversationID)
+		p.log.Debug().
+			Str("conversation_id", conversationID).
+			Str("current_sequence_id", sequenceID).
+			Msg("Skipping XChat conversation catch-up because the live event's conversation key is missing")
+	} else if needsCatchup {
 		p.log.Info().
 			Str("conversation_id", conversationID).
 			Str("previous_sequence_id", previousSequenceID).
@@ -673,6 +810,24 @@ func isEncryptedMessageCreateEvent(mce *payload.MessageCreateEvent) bool {
 	return mce != nil && ptr.Val(mce.ConversationKeyVersion) != ""
 }
 
+func (p *XChatEventProcessor) messageKeyMissing(ctx context.Context, evt *payload.MessageEvent) bool {
+	if evt.Detail == nil {
+		return false
+	}
+	mce := evt.Detail.MessageCreateEvent
+	if !isEncryptedMessageCreateEvent(mce) || !crypto.SupportsContentsEncryption(mce) || len(mce.Contents) == 0 {
+		return false
+	}
+	conversationID := ptr.Val(evt.ConversationId)
+	keyVersion := ptr.Val(mce.ConversationKeyVersion)
+	convKey, err := p.client.keyManager.GetConversationKey(ctx, conversationID, keyVersion)
+	if !errors.Is(err, crypto.ErrKeyNotFound) && (err != nil || convKey != nil && len(convKey.Key) > 0) {
+		return false
+	}
+	notForUs, refreshErr, err := p.refreshMissingKey(ctx, conversationID, keyVersion)
+	return !notForUs && err != nil && (refreshErr == nil || errors.Is(refreshErr, response.ErrConversationDataMissing))
+}
+
 // processMessageCreateEvent handles a MessageCreateEvent, decrypting or parsing contents.
 // Encrypted events declare a conversation key version. Signed plaintext XChat
 // events omit it and contain directly encoded Thrift.
@@ -682,8 +837,8 @@ func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt
 	keyVersion := ptr.Val(mce.ConversationKeyVersion)
 	isUserMetadata := isEncryptedMessageCreateEvent(mce) && mce.IsUserMetadata()
 
-	if version := ptr.Val(mce.ContentsEncryptionVersion); version != 0 {
-		return p.handleUnsupportedContentsEncryption(ctx, evt, version, isUserMetadata)
+	if !crypto.SupportsContentsEncryption(mce) {
+		return p.handleUnsupportedContentsEncryption(ctx, evt, ptr.Val(mce.ContentsEncryptionVersion), isUserMetadata)
 	}
 
 	if len(contentsBytes) == 0 {
@@ -707,21 +862,20 @@ func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt
 			err = crypto.ErrKeyNotFound
 		}
 		if errors.Is(err, crypto.ErrKeyNotFound) {
-			// Try to fetch missing keys
-			refreshErr := p.client.RefreshConversationKeys(ctx, conversationID)
-			if refreshErr != nil {
-				p.log.Warn().Err(refreshErr).
+			notForUs, refreshErr, fetchErr := p.refreshMissingKey(ctx, conversationID, keyVersion)
+			if notForUs {
+				p.log.Debug().
+					Err(refreshErr).
+					Str("sequence_id", ptr.Val(evt.SequenceId)).
 					Str("conversation_id", conversationID).
-					Msg("Failed to refresh conversation keys")
-			}
-			// A refresh can store the requested key even if another key-change event
-			// on the same response was malformed, so always retry the local lookup.
-			convKey, err = p.client.keyManager.GetConversationKey(ctx, conversationID, keyVersion)
-			if err == nil && (convKey == nil || len(convKey.Key) == 0) {
-				err = crypto.ErrKeyNotFound
-			}
-			if err != nil && refreshErr != nil {
-				err = errors.Join(err, refreshErr)
+					Str("key_version", keyVersion).
+					Msg("Conversation key for message is not encrypted for our key pair, skipping message")
+				return p.emitKeyNotForUsNotice(ctx, evt, isUserMetadata)
+			} else if err = fetchErr; err == nil {
+				convKey, err = p.client.keyManager.GetConversationKey(ctx, conversationID, keyVersion)
+				if err == nil && (convKey == nil || len(convKey.Key) == 0) {
+					err = crypto.ErrKeyNotFound
+				}
 			}
 		}
 		if errors.Is(err, crypto.ErrKeyNotForUs) {
@@ -748,15 +902,25 @@ func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt
 			Str("conversation_id", conversationID).
 			Str("key_version", keyVersion).
 			Logger()
+		contentsKey, err := crypto.MessageContentsKey(convKey.Key, evt, mce)
+		if err != nil {
+			p.log.Warn().
+				Err(err).
+				Str("sequence_id", ptr.Val(evt.SequenceId)).
+				Str("conversation_id", conversationID).
+				Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
+				Msg("Failed to derive message key, skipping message")
+			return fmt.Errorf("derive XChat message key: %w", err)
+		}
 		if isUserMetadata {
-			err = crypto.DecryptUserMetadataBytes(contentsBytes, convKey.Key)
+			err = crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
 			if err != nil {
 				return fmt.Errorf("decrypt XChat user metadata: %w", err)
 			}
 			return nil
 		}
 
-		contents, err = crypto.DecryptMessageEntryContentsBytesDebug(contentsBytes, convKey.Key, &debugLog)
+		contents, err = crypto.DecryptMessageEntryContentsBytesDebug(contentsBytes, contentsKey, &debugLog)
 		if err != nil {
 			p.log.Warn().
 				Err(err).
@@ -907,17 +1071,9 @@ func (p *XChatEventProcessor) processGroupChangeEvent(ctx context.Context, evt *
 			Msg("Received GroupCreate event")
 		return nil
 	case gc.GroupAdminAdd != nil:
-		p.log.Debug().
-			Str("sequence_id", ptr.Val(evt.SequenceId)).
-			Strs("admin_ids", gc.GroupAdminAdd.AdminIds).
-			Msg("Received GroupAdminAdd event")
-		return nil
+		return p.emitEvent(ctx, convertXChatGroupAdminChange(evt, gc.GroupAdminAdd.AdminIds, true))
 	case gc.GroupAdminRemove != nil:
-		p.log.Debug().
-			Str("sequence_id", ptr.Val(evt.SequenceId)).
-			Strs("admin_ids", gc.GroupAdminRemove.AdminIds).
-			Msg("Received GroupAdminRemove event")
-		return nil
+		return p.emitEvent(ctx, convertXChatGroupAdminChange(evt, gc.GroupAdminRemove.AdminIds, false))
 	case gc.GroupInviteEnable != nil:
 		p.log.Debug().
 			Str("sequence_id", ptr.Val(evt.SequenceId)).
@@ -983,13 +1139,18 @@ func (p *XChatEventProcessor) processConversationKeyChange(ctx context.Context, 
 		return errors.New("current user ID is empty while handling XChat key change")
 	}
 
-	var ourEncryptedKey string
+	var ourEncryptedKey, ourPublicKeyVersion string
+	ownKeyCount := 0
 
 	for _, pk := range ckce.ConversationParticipantKeys {
-		if ptr.Val(pk.UserId) == ownUserID {
+		if ptr.Val(pk.UserId) != ownUserID {
+			continue
+		}
+		ownKeyCount++
+		if ourEncryptedKey == "" {
 			ourEncryptedKey = ptr.Val(pk.EncryptedConversationKey)
+			ourPublicKeyVersion = ptr.Val(pk.PublicKeyVersion)
 			p.log.Info().Msg("Found encrypted key for current user")
-			break
 		}
 	}
 
@@ -1006,6 +1167,9 @@ func (p *XChatEventProcessor) processConversationKeyChange(ctx context.Context, 
 		p.log.Warn().Err(err).
 			Str("conversation_id", conversationID).
 			Str("key_version", newKeyVersion).
+			Str("public_key_version", ourPublicKeyVersion).
+			Str("own_public_key_version", signingKey.KeyVersion).
+			Int("own_participant_keys", ownKeyCount).
 			Msg("Conversation key in key change event is not encrypted for our key pair")
 		return p.client.keyManager.PutConversationKeyNotForUs(ctx, conversationID, newKeyVersion)
 	} else if err != nil {

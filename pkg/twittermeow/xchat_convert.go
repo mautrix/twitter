@@ -8,6 +8,7 @@ import (
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
 
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
@@ -40,7 +41,7 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 
 	// Convert attachments
 	if len(contents.Attachments) > 0 {
-		msgData.Attachments = convertXChatAttachments(contents.Attachments)
+		msgData.Attachments = convertXChatAttachments(evt, contents.Attachments)
 		if len(msgData.Attachments) > 0 {
 			msgData.Attachment = msgData.Attachments[0]
 		}
@@ -225,13 +226,24 @@ func convertXChatEntities(entities []*payload.RichTextEntity) *types.Entities {
 }
 
 // convertXChatAttachments converts XChat MessageAttachments to ordered types.Attachments.
-func convertXChatAttachments(attachments []*payload.MessageAttachment) []*types.Attachment {
+func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.MessageAttachment) []*types.Attachment {
 	result := make([]*types.Attachment, 0, len(attachments))
+	var mce *payload.MessageCreateEvent
+	if evt != nil && evt.Detail != nil {
+		mce = evt.Detail.MessageCreateEvent
+	}
 
+	position := 0
 	for _, att := range attachments {
 		if att == nil {
 			continue
 		}
+		if att.Payment != nil {
+			result = append(result, &types.Attachment{XChatKind: xchatAttachmentKind(att)})
+			continue
+		}
+		index := position
+		position++
 
 		converted := &types.Attachment{}
 		if att.Media != nil {
@@ -314,10 +326,42 @@ func convertXChatAttachments(attachments []*payload.MessageAttachment) []*types.
 			}
 		}
 
+		converted.XChatKind = xchatAttachmentKind(att)
+
+		switch {
+		case att.Media != nil:
+			converted.XChatKeyInfo = crypto.NewAttachmentKeyInfo(evt, mce, att.Media.AttachmentId, index)
+		case att.Url != nil:
+			converted.XChatKeyInfo = crypto.NewAttachmentKeyInfo(evt, mce, att.Url.AttachmentId, index)
+		}
+
 		result = append(result, converted)
 	}
 
 	return result
+}
+
+func xchatAttachmentKind(att *payload.MessageAttachment) string {
+	switch {
+	case att.Media != nil:
+		return "media"
+	case att.Post != nil:
+		return "post"
+	case att.Url != nil:
+		return "url"
+	case att.UnifiedCard != nil:
+		return "unified_card"
+	case att.Money != nil:
+		return "money"
+	case att.Jetfuel != nil:
+		return "jetfuel"
+	case att.Payment != nil:
+		return "payment_receipt"
+	case att.BotMessage != nil:
+		return "bot_message_" + strconv.Itoa(int(ptr.Val(att.BotMessage.Type)))
+	default:
+		return "unknown"
+	}
 }
 
 // convertXChatReplyPreview converts XChat ReplyingToPreview to types.ReplyData
@@ -475,6 +519,17 @@ func convertXChatGroupTitleChange(evt *payload.MessageEvent, title *payload.Grou
 		ConversationID:   ptr.Val(evt.ConversationId),
 		ConversationName: customTitle,
 		ByUserID:         ptr.Val(evt.SenderId),
+	}
+}
+
+func convertXChatGroupAdminChange(evt *payload.MessageEvent, adminIDs []string, isAdmin bool) *types.XChatGroupAdminChange {
+	return &types.XChatGroupAdminChange{
+		ID:             ptr.Val(evt.SequenceId),
+		Time:           ptr.Val(evt.CreatedAtMsec),
+		ConversationID: ptr.Val(evt.ConversationId),
+		SenderID:       ptr.Val(evt.SenderId),
+		AdminIDs:       adminIDs,
+		IsAdmin:        isAdmin,
 	}
 }
 

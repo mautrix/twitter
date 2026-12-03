@@ -59,6 +59,7 @@ var (
 	_ bridgev2.DeleteChatHandlingNetworkAPI      = (*TwitterClient)(nil)
 	_ bridgev2.RedactionHandlingNetworkAPI       = (*TwitterClient)(nil)
 	_ bridgev2.MembershipHandlingNetworkAPI      = (*TwitterClient)(nil)
+	_ bridgev2.PowerLevelHandlingNetworkAPI      = (*TwitterClient)(nil)
 	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*TwitterClient)(nil)
 	_ bridgev2.RoomAvatarHandlingNetworkAPI      = (*TwitterClient)(nil)
 	_ bridgev2.RoomNameHandlingNetworkAPI        = (*TwitterClient)(nil)
@@ -87,7 +88,7 @@ func selectMessageSendMode(meta *PortalMetadata) messageSendMode {
 }
 
 func (tc *TwitterClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
-	if !msg.IsTyping || msg.Type != bridgev2.TypingTypeText {
+	if !msg.IsTyping || msg.Type != bridgev2.TypingTypeText || msg.Portal.MessageRequest {
 		return nil
 	}
 
@@ -787,6 +788,9 @@ func matrixReadReceiptTimes(msg *bridgev2.MatrixReadReceipt) (readUpTo, readAt t
 }
 
 func (tc *TwitterClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
+	if msg.Portal.MessageRequest {
+		return nil
+	}
 	conversationID := ParsePortalID(msg.Portal.ID)
 	readUpTo, readAt := matrixReadReceiptTimes(msg)
 
@@ -900,7 +904,7 @@ func (tc *TwitterClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridg
 	// Encrypted conversation - use XChat, with REST fallback on key not found
 	xchatErr := tc.client.SendXChatReadReceipt(ctx, conversationID, lastReadEventID, readAt)
 	if xchatErr != nil {
-		if errors.Is(xchatErr, crypto.ErrKeyNotFound) || errors.Is(xchatErr, twittermeow.ErrXChatWebsocketNotConnected) {
+		if errors.Is(xchatErr, crypto.ErrKeyNotFound) {
 			params := &payload.MarkConversationReadQuery{
 				ConversationID:  ConvertConversationIDToRESTAPI(conversationID),
 				LastReadEventID: lastReadEventID,
@@ -1117,19 +1121,70 @@ func (tc *TwitterClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2
 	return true, nil
 }
 
-func (tc *TwitterClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
-	if msg.Type != bridgev2.Invite || msg.Portal.RoomType == database.RoomTypeDM {
-		return nil, nil
-	} else if isXChatGroupPortal(msg.Portal) {
-		return nil, bridgev2.ErrMembershipNotSupported
-	}
+const (
+	xchatMemberPowerLevel = 0
+	xchatAdminPowerLevel  = 50
+)
 
+func (tc *TwitterClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
+	if !isXChatGroupPortal(msg.Portal) {
+		return false, bridgev2.ErrPowerLevelsNotSupported
+	}
+	conversationID := ParsePortalID(msg.Portal.ID)
+	changed := false
+	for _, plc := range msg.Users {
+		wasAdmin := plc.OrigLevel >= xchatAdminPowerLevel
+		isAdmin := plc.NewLevel >= xchatAdminPowerLevel
+		if wasAdmin == isAdmin {
+			continue
+		}
+		var userID string
+		switch target := plc.Target.(type) {
+		case *bridgev2.Ghost:
+			userID = ParseUserID(target.ID)
+		case *bridgev2.UserLogin:
+			userID = ParseUserLoginID(target.ID)
+		default:
+			continue
+		}
+		if err := tc.client.SetXChatGroupAdmin(ctx, conversationID, userID, isAdmin); err != nil {
+			return changed, withoutNotice(wrapTwitterMatrixError(err))
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func (tc *TwitterClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
+	if msg.Portal.RoomType == database.RoomTypeDM {
+		return nil, nil
+	}
 	var participantID string
 	switch target := msg.Target.(type) {
 	case *bridgev2.Ghost:
 		participantID = ParseUserID(target.ID)
 	case *bridgev2.UserLogin:
 		participantID = ParseUserLoginID(target.ID)
+	}
+	if isXChatGroupPortal(msg.Portal) {
+		if participantID == "" {
+			return nil, fmt.Errorf("%w: unknown membership target", bridgev2.ErrMembershipNotSupported)
+		}
+		var err error
+		switch msg.Type {
+		case bridgev2.Invite:
+			err = tc.client.AddXChatGroupMembers(ctx, ParsePortalID(msg.Portal.ID), []string{participantID})
+		case bridgev2.Kick:
+			err = tc.client.RemoveXChatGroupMembers(ctx, ParsePortalID(msg.Portal.ID), []string{participantID})
+		default:
+			return nil, bridgev2.ErrMembershipNotSupported
+		}
+		if err != nil {
+			return nil, withoutNotice(wrapTwitterMatrixError(err))
+		}
+		return &bridgev2.MatrixMembershipResult{}, nil
+	} else if msg.Type != bridgev2.Invite {
+		return nil, nil
 	}
 	_, err := tc.client.AddParticipants(ctx, &payload.AddParticipantsPayload{
 		ConversationID:    ParsePortalID(msg.Portal.ID),
@@ -1181,21 +1236,31 @@ func (tc *TwitterClient) isXChatConversationTrusted(ctx context.Context, convers
 }
 
 func (tc *TwitterClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
+	var err error
 	conversationID := ParsePortalID(msg.Portal.ID)
-	err := tc.client.AcceptConversation(ctx, ConvertConversationIDToRESTAPI(conversationID))
-	// Already-accepted conversations will throw a 279 error when trying to accept again.
-	if errors.Is(err, twittermeow.ErrConversationDoesntExist) && (!strings.HasPrefix(conversationID, "g") || tc.isXChatConversationTrusted(ctx, conversationID)) {
-		err = nil
+	meta, _ := msg.Portal.Metadata.(*PortalMetadata)
+	if otherUserID := dmOtherUserID(msg.Portal.ID, ParseUserLoginID(tc.userLogin.ID)); otherUserID != "" && meta.IsXChatConversation() {
+		var rebound *payload.MessageEvent
+		rebound, err = tc.client.AcceptMessageRequest(ctx, conversationID, otherUserID)
+		if rebound != nil && rebound.Detail != nil && rebound.Detail.MessageFailureEvent != nil {
+			err = twittermeow.XChatSendFailure{Type: payload.FailureType(ptr.Val(rebound.Detail.MessageFailureEvent.FailureType))}
+		}
+	} else {
+		err = tc.client.AcceptConversation(ctx, ConvertConversationIDToRESTAPI(conversationID))
+		// Already-accepted conversations will throw a 279 error when trying to accept again.
+		if errors.Is(err, twittermeow.ErrConversationDoesntExist) && (!strings.HasPrefix(conversationID, "g") || tc.isXChatConversationTrusted(ctx, conversationID)) {
+			err = nil
+		}
 	}
 	if err == nil && msg != nil && msg.Portal != nil {
 		_, ok := msg.Portal.Metadata.(*PortalMetadata)
 		if ok {
 			chatInfo := &bridgev2.ChatInfo{}
-			applyXChatTrustToChatInfo(chatInfo, true)
+			tc.applyXChatTrustToChatInfo(chatInfo, true)
 			msg.Portal.UpdateInfo(ctx, chatInfo, tc.userLogin, nil, time.Time{})
 		}
 	}
-	return err
+	return withoutNotice(wrapTwitterMatrixError(err))
 }
 
 func (tc *TwitterClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {

@@ -501,7 +501,7 @@ func (tc *TwitterConnector) wrapUserInfo(cli *twittermeow.Client, user *types.Us
 }
 
 func makeAvatar(cli *twittermeow.Client, avatarURL string) *bridgev2.Avatar {
-	if strings.HasPrefix(avatarURL, "http://") && isPublicCDNURL(avatarURL) {
+	if strings.HasPrefix(avatarURL, "http://") && twittermeow.IsPublicCDNURL(avatarURL) {
 		avatarURL = "https://" + strings.TrimPrefix(avatarURL, "http://")
 	}
 	return &bridgev2.Avatar{
@@ -564,7 +564,6 @@ func (tc *TwitterClient) getTrustedChatInfo(ctx context.Context, conversationID 
 // and fetching user info from the cache. This is used as a fallback when XChat API fails.
 func (tc *TwitterClient) buildChatInfoFromConversationID(ctx context.Context, conversationID string) *bridgev2.ChatInfo {
 	log := zerolog.Ctx(ctx)
-	messageRequest := false
 
 	normalizedConversationID, parts, ok := parseDMParticipantIDs(conversationID)
 	if !ok {
@@ -579,9 +578,7 @@ func (tc *TwitterClient) buildChatInfoFromConversationID(ctx context.Context, co
 				Str("conversation_id", normalizedConversationID).
 				Msg("Could not parse 1:1 conversation ID - returning minimal ChatInfo")
 		}
-		return &bridgev2.ChatInfo{
-			MessageRequest: &messageRequest,
-		}
+		return &bridgev2.ChatInfo{}
 	}
 
 	log.Debug().
@@ -590,8 +587,7 @@ func (tc *TwitterClient) buildChatInfoFromConversationID(ctx context.Context, co
 		Msg("Built ChatInfo from conversation ID for trust event")
 
 	info := &bridgev2.ChatInfo{
-		Members:        tc.buildChatMembersFromUserIDs(ctx, normalizedConversationID, parts, nil),
-		MessageRequest: &messageRequest,
+		Members: tc.buildChatMembersFromUserIDs(ctx, normalizedConversationID, parts, nil),
 	}
 	tc.applySelfDMNameAndAvatar(ctx, normalizedConversationID, info, nil, nil)
 	return info
@@ -608,6 +604,16 @@ func (tc *TwitterClient) makeGroupAvatar(conversationID, avatarURL, keyVersion s
 		ID: networkid.AvatarID(avatarURL),
 		Get: func(ctx context.Context) ([]byte, error) {
 			log := zerolog.Ctx(ctx).With().Str("conversation_id", conversationID).Str("url", avatarURL).Logger()
+
+			if twittermeow.IsPublicCDNURL(avatarURL) {
+				resp, err := downloadFile(ctx, tc.client, avatarURL)
+				if err != nil {
+					log.Warn().Err(err).Msg("Failed to download group avatar")
+					return nil, err
+				}
+				defer resp.Body.Close()
+				return io.ReadAll(resp.Body)
+			}
 
 			resp, err := tc.client.FetchRaw(ctx, avatarURL)
 			if err != nil {

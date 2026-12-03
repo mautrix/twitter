@@ -126,6 +126,79 @@ func NewEditGroupConversationMutationPayload(vars EditGroupConversationMutationV
 	}
 }
 
+type GroupAdminMutationVariables struct {
+	ConversationID   string                         `json:"conversation_id"`
+	UserID           string                         `json:"user_id"`
+	ActionSignatures []DeleteMessageActionSignature `json:"action_signatures"`
+}
+
+type GroupAdminMutationPayload struct {
+	OperationName string                      `json:"operationName"`
+	Variables     GroupAdminMutationVariables `json:"variables"`
+	Extensions    ApolloExtensions            `json:"extensions"`
+}
+
+func NewGroupAdminMutationPayload(operationName, hash string, vars GroupAdminMutationVariables) *GroupAdminMutationPayload {
+	ext := DefaultApolloExtensions()
+	ext.PersistedQuery.Sha256Hash = hash
+	return &GroupAdminMutationPayload{
+		OperationName: operationName,
+		Variables:     vars,
+		Extensions:    ext,
+	}
+}
+
+type GroupParticipantKey struct {
+	EncryptedConversationKey string `json:"encrypted_conversation_key"`
+	PublicKeyVersion         string `json:"public_key_version"`
+	UserID                   string `json:"user_id"`
+}
+
+type AddGroupMembersMutationVariables struct {
+	ConversationID               string                         `json:"conversation_id"`
+	UserIDs                      []string                       `json:"user_ids"`
+	ConversationKeyVersion       string                         `json:"conversation_key_version"`
+	ConversationParticipantKeys  []GroupParticipantKey          `json:"conversation_participant_keys"`
+	RotatedPMKBundle             any                            `json:"rotated_pmk_bundle"`
+	EncryptedAvatarURL           *string                        `json:"encrypted_avatar_url"`
+	EncryptedTitle               *string                        `json:"encrypted_title"`
+	EncryptedDescription         *string                        `json:"encrypted_description"`
+	ActionSignatures             []DeleteMessageActionSignature `json:"action_signatures"`
+	ScreenCaptureBlockingEnabled bool                           `json:"screen_capture_blocking_enabled"`
+	TTLMsec                      *string                        `json:"ttl_msec"`
+	GroupInviteEnable            any                            `json:"group_invite_enable"`
+}
+
+type GroupKeyRotationData struct {
+	ConversationKeyVersion      string                `json:"conversation_key_version"`
+	ConversationParticipantKeys []GroupParticipantKey `json:"conversation_participant_keys"`
+	EncryptedAvatar             *string               `json:"encrypted_avatar"`
+	EncryptedTitle              *string               `json:"encrypted_title"`
+}
+
+type RemoveFromGroupMutationVariables struct {
+	ConversationID       string                         `json:"conversation_id"`
+	UserIDs              []string                       `json:"user_ids"`
+	ActionSignatures     []DeleteMessageActionSignature `json:"action_signatures"`
+	GroupKeyRotationData GroupKeyRotationData           `json:"group_key_rotation_data"`
+}
+
+type GroupMutationPayload[T any] struct {
+	OperationName string           `json:"operationName"`
+	Variables     T                `json:"variables"`
+	Extensions    ApolloExtensions `json:"extensions"`
+}
+
+func NewGroupMutationPayload[T any](operationName, hash string, vars T) *GroupMutationPayload[T] {
+	ext := DefaultApolloExtensions()
+	ext.PersistedQuery.Sha256Hash = hash
+	return &GroupMutationPayload[T]{
+		OperationName: operationName,
+		Variables:     vars,
+		Extensions:    ext,
+	}
+}
+
 // MuteConversationMutationVariables contains the variables for the MuteConversation mutation
 type MuteConversationMutationVariables struct {
 	ConversationIDs  []string                       `json:"conversationIds"`
@@ -146,6 +219,28 @@ func NewMuteConversationMutationPayload(vars MuteConversationMutationVariables) 
 	return &MuteConversationMutationPayload{
 		OperationName: "MuteConversationMutation",
 		Variables:     vars,
+		Extensions:    ext,
+	}
+}
+
+type AcceptMessageRequestMutationVariables struct {
+	TargetUserID string                        `json:"targetUserId"`
+	SendMCE      *SendMessageMutationVariables `json:"send_mce"`
+	AddCkey      any                           `json:"add_ckey"`
+}
+
+type AcceptMessageRequestMutationPayload struct {
+	OperationName string                                `json:"operationName"`
+	Variables     AcceptMessageRequestMutationVariables `json:"variables"`
+	Extensions    ApolloExtensions                      `json:"extensions"`
+}
+
+func NewAcceptMessageRequestMutationPayload(targetUserID string, sendMCE *SendMessageMutationVariables) *AcceptMessageRequestMutationPayload {
+	ext := DefaultApolloExtensions()
+	ext.PersistedQuery.Sha256Hash = "4YtAUhUwROL6ejia63Lj6Q"
+	return &AcceptMessageRequestMutationPayload{
+		OperationName: "AcceptMessageRequestMutation",
+		Variables:     AcceptMessageRequestMutationVariables{TargetUserID: targetUserID, SendMCE: sendMCE},
 		Extensions:    ext,
 	}
 }
@@ -332,6 +427,26 @@ func NewSendMessageMutationPayload(vars SendMessageMutationVariables) *SendMessa
 	return &SendMessageMutationPayload{
 		OperationName: "SendMessageCreateMutation",
 		Variables:     vars,
+		Extensions:    ext,
+	}
+}
+
+type SendMessageEventMutationVariables struct {
+	EncodedMessageEvent string `json:"encoded_message_event"`
+}
+
+type SendMessageEventMutationPayload struct {
+	OperationName string                            `json:"operationName"`
+	Variables     SendMessageEventMutationVariables `json:"variables"`
+	Extensions    ApolloExtensions                  `json:"extensions"`
+}
+
+func NewSendMessageEventMutationPayload(encodedMessageEvent string) *SendMessageEventMutationPayload {
+	ext := DefaultApolloExtensions()
+	ext.PersistedQuery.Sha256Hash = "G7WwJGKvTBVb-BXhZNSVMw"
+	return &SendMessageEventMutationPayload{
+		OperationName: "SendMessageEventMutation",
+		Variables:     SendMessageEventMutationVariables{EncodedMessageEvent: encodedMessageEvent},
 		Extensions:    ext,
 	}
 }

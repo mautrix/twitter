@@ -29,6 +29,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
@@ -87,8 +88,8 @@ func xchatInboxItemTrust(item *response.XChatInboxItem) *bool {
 	return trusted
 }
 
-func applyXChatTrustToChatInfo(info *bridgev2.ChatInfo, trusted bool) {
-	info.ExtraUpdates = bridgev2.MergeExtraUpdaters(info.ExtraUpdates, func(_ context.Context, portal *bridgev2.Portal) bool {
+func (tc *TwitterClient) applyXChatTrustToChatInfo(info *bridgev2.ChatInfo, trusted bool) {
+	info.ExtraUpdates = bridgev2.MergeExtraUpdaters(info.ExtraUpdates, func(ctx context.Context, portal *bridgev2.Portal) bool {
 		meta, ok := portal.Metadata.(*PortalMetadata)
 		if !ok || meta == nil {
 			return false
@@ -100,6 +101,17 @@ func applyXChatTrustToChatInfo(info *bridgev2.ChatInfo, trusted bool) {
 		messageRequest := !effectiveTrusted
 		changed := portal.MessageRequest != messageRequest
 		portal.MessageRequest = messageRequest
+		if changed && !messageRequest {
+			userPortal, err := tc.userLogin.Bridge.DB.UserPortal.Get(ctx, tc.userLogin.UserLogin, portal.PortalKey)
+			if err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to get user portal to mark accepted message request as read")
+			} else if userPortal != nil && !userPortal.LastRead.IsZero() {
+				err = tc.HandleMatrixReadReceipt(ctx, &bridgev2.MatrixReadReceipt{Portal: portal, ReadUpTo: userPortal.LastRead})
+				if err != nil {
+					zerolog.Ctx(ctx).Err(err).Msg("Failed to mark accepted message request as read")
+				}
+			}
+		}
 		if meta.XChatTrusted == nil || *meta.XChatTrusted != effectiveTrusted {
 			meta.XChatTrusted = ptr.Ptr(effectiveTrusted)
 			changed = true
@@ -137,7 +149,7 @@ func (tc *TwitterClient) syncXChatTrust(
 	}
 
 	chatInfo := &bridgev2.ChatInfo{}
-	applyXChatTrustToChatInfo(chatInfo, *trusted)
+	tc.applyXChatTrustToChatInfo(chatInfo, *trusted)
 	if current := bridgev2.GetRemoteEventFromContext(ctx); current != nil && current.GetPortalKey().ID == portalKey.ID {
 		portal.UpdateInfo(ctx, chatInfo, tc.userLogin, nil, timestamp)
 		return true
@@ -345,6 +357,16 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 		memberOrder = append(memberOrder, userID)
 	}
 
+	var adminIDs map[string]struct{}
+	if isGroup && len(detail.GroupAdminsResults) > 0 {
+		adminIDs = make(map[string]struct{}, len(detail.GroupAdminsResults))
+		for _, r := range detail.GroupAdminsResults {
+			if userID, _ := xchatUserFromResult(r); userID != "" {
+				adminIDs[userID] = struct{}{}
+			}
+		}
+	}
+
 	memberMap := make(bridgev2.ChatMemberMap, len(memberByID))
 	for _, restID := range memberOrder {
 		p := memberByID[restID]
@@ -368,9 +390,17 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 			Bool("has_result", p.Result != nil).
 			Bool("has_user_info", userInfo != nil).
 			Msg("xchatItemToChatInfo adding participant")
+		var powerLevel *int
+		if adminIDs != nil {
+			powerLevel = ptr.Ptr(xchatMemberPowerLevel)
+			if _, isAdmin := adminIDs[p.RestID]; isAdmin {
+				powerLevel = ptr.Ptr(xchatAdminPowerLevel)
+			}
+		}
 		memberMap.Set(bridgev2.ChatMember{
 			EventSender: tc.MakeEventSender(p.RestID),
 			UserInfo:    userInfo,
+			PowerLevel:  powerLevel,
 		})
 	}
 
@@ -445,11 +475,12 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 		CanBackfill: true,
 	}
 	if trusted != nil {
-		applyXChatTrustToChatInfo(info, *trusted)
+		tc.applyXChatTrustToChatInfo(info, *trusted)
 	}
 
 	if isGroup {
 		info.Type = ptr.Ptr(database.RoomTypeDefault)
+		info.Members.PowerLevels = xchatGroupPowerLevels(detail.GroupMetadata)
 		if conv != nil && conv.AvatarImageHttps != "" {
 			info.Avatar = tc.makeGroupAvatar(conversationID, conv.AvatarImageHttps, "")
 		} else if detail.GroupMetadata != nil && detail.GroupMetadata.GroupAvatarURL != "" {
@@ -738,7 +769,7 @@ func (tc *TwitterClient) conversationToChatInfo(ctx context.Context, conv *types
 		Members:     tc.buildChatMembersFromUserIDs(ctx, conv.ConversationID, participantIDs, inbox),
 		CanBackfill: true,
 	}
-	applyXChatTrustToChatInfo(info, conv.Trusted)
+	tc.applyXChatTrustToChatInfo(info, conv.Trusted)
 
 	isGroup := conv.Type == ConversationTypeGroupDM
 	if isGroup {
@@ -802,4 +833,33 @@ func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Porta
 			},
 		})
 	}
+}
+
+// xchatGroupPowerLevels mirrors X's group permissions: admins change power levels and remove
+// members, and everyone edits the group info and adds members unless X restricts that to admins.
+// The homeserver defaults (100 for power levels, 50 for name and avatar) would otherwise block
+// actions X allows.
+func xchatGroupPowerLevels(metadata *response.XChatGroupMetadata) *bridgev2.PowerLevelOverrides {
+	overrides := &bridgev2.PowerLevelOverrides{
+		Kick:   ptr.Ptr(xchatAdminPowerLevel),
+		Events: map[event.Type]int{event.StatePowerLevels: xchatAdminPowerLevel},
+	}
+	// Without group metadata the response is partial, so keep the current group info and invite levels.
+	if metadata == nil {
+		return overrides
+	}
+	editInfoLevel, inviteLevel := xchatMemberPowerLevel, xchatMemberPowerLevel
+	if metadata.AdminSettings != nil {
+		if metadata.AdminSettings.EditGroupInfo {
+			editInfoLevel = xchatAdminPowerLevel
+		}
+		if metadata.AdminSettings.AddMember {
+			inviteLevel = xchatAdminPowerLevel
+		}
+	}
+	overrides.Invite = &inviteLevel
+	overrides.Events[event.StateRoomName] = editInfoLevel
+	overrides.Events[event.StateRoomAvatar] = editInfoLevel
+	overrides.Events[event.StateTopic] = editInfoLevel
+	return overrides
 }

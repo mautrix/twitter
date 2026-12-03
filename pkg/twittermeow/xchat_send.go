@@ -25,9 +25,9 @@ func (c *Client) SendXChatReadReceipt(ctx context.Context, conversationID, lastR
 		return errors.New("last read event ID is required")
 	}
 
-	seenAt := time.Now()
+	createdAt := time.Now()
 	if readAt.IsZero() {
-		readAt = seenAt
+		readAt = createdAt
 	}
 
 	senderID := c.GetCurrentUserID()
@@ -46,13 +46,13 @@ func (c *Client) SendXChatReadReceipt(ctx context.Context, conversationID, lastR
 	}
 	event, err := buildXChatReadReceiptEvent(
 		uuid.NewString(), senderID, conversationID, conversationToken,
-		lastReadEventID, readAt, seenAt, keyPair,
+		lastReadEventID, createdAt, readAt, keyPair,
 	)
 	if err != nil {
 		return err
 	}
 
-	return c.SendXChatPayload(ctx, &payload.Message{MessageEvent: event})
+	return c.sendMessageEventMutation(ctx, event)
 }
 
 func buildXChatReadReceiptEvent(
@@ -82,22 +82,17 @@ func buildXChatReadReceiptEvent(
 		return nil, fmt.Errorf("encode signing public key: %w", err)
 	}
 
-	relaySource := int32(0)
-	isGrok := false
 	sigVersion := crypto.SignatureVersion7
 	return &payload.MessageEvent{
-		MessageId:          &messageID,
-		SenderId:           &senderID,
-		ConversationId:     &conversationID,
-		ConversationToken:  &conversationToken,
-		CreatedAtMsec:      &createdAtMsec,
-		RelaySource:        &relaySource,
-		PreviousSequenceId: &lastReadEventID,
+		MessageId:         &messageID,
+		SenderId:          &senderID,
+		ConversationId:    &conversationID,
+		ConversationToken: &conversationToken,
+		CreatedAtMsec:     &createdAtMsec,
 		Detail: &payload.MessageEventDetail{
 			MarkConversationReadEvent: &payload.MarkConversationReadEvent{
 				SeenUntilSequenceId: &lastReadEventID,
 				SeenAtMillis:        &seenAtMillis,
-				IsGrok:              &isGrok,
 			},
 		},
 		MessageEventSignature: &payload.MessageEventSignature{
@@ -353,11 +348,16 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 			continue
 		}
 
-		var ourEncryptedKey string
+		var ourEncryptedKey, ourPublicKeyVersion string
+		ownKeyCount := 0
 		for _, pk := range ckce.ConversationParticipantKeys {
-			if ptr.Val(pk.UserId) == ownUserID {
+			if ptr.Val(pk.UserId) != ownUserID {
+				continue
+			}
+			ownKeyCount++
+			if ourEncryptedKey == "" {
 				ourEncryptedKey = ptr.Val(pk.EncryptedConversationKey)
-				break
+				ourPublicKeyVersion = ptr.Val(pk.PublicKeyVersion)
 			}
 		}
 		if ourEncryptedKey == "" {
@@ -366,12 +366,21 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 
 		keyVersion := ptr.Val(ckce.ConversationKeyVersion)
 		convKeyBytes, err := crypto.UnwrapConversationKey(ourEncryptedKey, signingKey.DecryptKeyB64)
-		if errors.Is(err, crypto.ErrKeyNotForUs) && keyVersion != "" {
-			err = c.keyManager.PutConversationKeyNotForUs(ctx, conversationID, keyVersion)
-			if err != nil {
-				eventErrs = append(eventErrs, fmt.Errorf("store conversation key event %d: %w", index, err))
+		if errors.Is(err, crypto.ErrKeyNotForUs) {
+			c.Logger.Debug().
+				Str("conversation_id", conversationID).
+				Str("key_version", keyVersion).
+				Str("public_key_version", ourPublicKeyVersion).
+				Str("own_public_key_version", signingKey.KeyVersion).
+				Int("own_key_count", ownKeyCount).
+				Msg("Conversation key in key change event is not encrypted for our key pair")
+			if keyVersion != "" {
+				if putErr := c.keyManager.PutConversationKeyNotForUs(ctx, conversationID, keyVersion); putErr != nil {
+					eventErrs = append(eventErrs, fmt.Errorf("store conversation key event %d: %w", index, putErr))
+				}
+				continue
 			}
-			continue
+			err = fmt.Errorf("public key version %q, own public key version %q, %d keys for us: %w", ourPublicKeyVersion, signingKey.KeyVersion, ownKeyCount, err)
 		}
 		if err != nil {
 			eventErrs = append(eventErrs, fmt.Errorf("unwrap conversation key event %d: %w", index, err))

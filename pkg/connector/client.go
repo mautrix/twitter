@@ -63,8 +63,6 @@ type TwitterClient struct {
 	xchatInboxSyncLock    sync.Mutex
 	xchatGapCatchupStates sync.Map
 	xchatFailuresLoaded   bool
-
-	xchatGapCatchupPausedUntil atomic.Int64
 }
 
 var _ bridgev2.NetworkAPI = (*TwitterClient)(nil)
@@ -254,6 +252,9 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		for {
 			_, err := tc.client.LoadMessagesPage(ctx)
 			if err == nil {
+				if meta.Session != nil && meta.Session.PollingCursor != "" {
+					tc.client.GetSession().PollingCursor = meta.Session.PollingCursor
+				}
 				break
 			}
 			if ctx.Err() != nil {
@@ -457,7 +458,14 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	processor.SetSequenceIDCallback(setMaxSeqID)
 	msgPullVersion := cloneXChatInt(catchupResult.MessagePullVersion)
 	if catchupResult.CheckpointBlocked {
-		fetchLog.Warn().Msg("XChat inbox import finished with an unresolved conversation gap; checkpoint remains pending")
+		failed, failedConversations, unresolvedGaps, oldestFailed := processor.CheckpointBlockers()
+		fetchLog.Warn().
+			Int("pending_failed_events", failed).
+			Int("pending_failed_conversations", failedConversations).
+			Int("unresolved_conversation_gaps", unresolvedGaps).
+			Str("oldest_pending_failed_sequence_id", oldestFailed).
+			Str("max_sequence_id", catchupResult.MaxSequenceID).
+			Msg("XChat inbox import finished with an unresolved conversation gap; checkpoint remains pending")
 	}
 
 	// Batch fetch any users that only had RestID without inline data
@@ -528,21 +536,31 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 
 	go func() {
 		retryDelay := time.Minute
+		pollingStarted := false
 		for {
 			err := tc.syncUntrustedChannels(ctx)
 			if err == nil || twittermeow.IsAuthError(err) {
 				break
 			}
+			session := tc.client.GetSession()
+			hasPollingCursor := session != nil && session.PollingCursor != ""
 			log.Warn().
 				Err(err).
 				Dur("retry_in", retryDelay).
+				Bool("has_polling_cursor", hasPollingCursor).
 				Msg("Failed to fetch initial inbox state for untrusted conversations, retrying")
+			if !pollingStarted && hasPollingCursor && ctx.Err() == nil {
+				tc.client.StartPolling(ctx)
+				pollingStarted = true
+			}
 			if !waitForXChatInboxRetry(ctx, retryDelay) {
 				return
 			}
 			retryDelay = min(retryDelay*2, 30*time.Minute)
 		}
-		tc.client.StartPolling(ctx)
+		if !pollingStarted && ctx.Err() == nil {
+			tc.client.StartPolling(ctx)
+		}
 	}()
 
 	if ctx.Err() != nil {
@@ -741,7 +759,13 @@ func (tc *TwitterClient) restoreXChatFailedEvents() error {
 	}
 	tc.xchatFailuresLoaded = true
 	if len(meta.XChatFailedEvents) > 0 {
-		tc.userLogin.Log.Warn().Int("pending_failed_events", len(meta.XChatFailedEvents)).Msg("Restored pending XChat event failures; inbox checkpoint remains blocked")
+		failed, failedConversations, _, oldestFailed := tc.client.GetXChatProcessor().CheckpointBlockers()
+		tc.userLogin.Log.Warn().
+			Int("pending_failed_events", failed).
+			Int("pending_failed_conversations", failedConversations).
+			Str("oldest_pending_failed_sequence_id", oldestFailed).
+			Str("saved_sequence_id", meta.MaxUserSequenceID).
+			Msg("Restored pending XChat event failures; inbox checkpoint remains blocked")
 	}
 	return nil
 }
