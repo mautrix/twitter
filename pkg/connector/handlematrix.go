@@ -888,7 +888,7 @@ func (tc *TwitterClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridg
 	// Encrypted conversation - use XChat, with REST fallback on key not found
 	xchatErr := tc.client.SendXChatReadReceipt(ctx, conversationID, lastReadEventID, readAt)
 	if xchatErr != nil {
-		if errors.Is(xchatErr, crypto.ErrKeyNotFound) || errors.Is(xchatErr, twittermeow.ErrXChatWebsocketNotConnected) {
+		if errors.Is(xchatErr, crypto.ErrKeyNotFound) {
 			params := &payload.MarkConversationReadQuery{
 				ConversationID:  ConvertConversationIDToRESTAPI(conversationID),
 				LastReadEventID: lastReadEventID,

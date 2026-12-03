@@ -409,6 +409,26 @@ func NewSendMessageMutationPayload(vars SendMessageMutationVariables) *SendMessa
 	}
 }
 
+type SendMessageEventMutationVariables struct {
+	EncodedMessageEvent string `json:"encoded_message_event"`
+}
+
+type SendMessageEventMutationPayload struct {
+	OperationName string                            `json:"operationName"`
+	Variables     SendMessageEventMutationVariables `json:"variables"`
+	Extensions    ApolloExtensions                  `json:"extensions"`
+}
+
+func NewSendMessageEventMutationPayload(encodedMessageEvent string) *SendMessageEventMutationPayload {
+	ext := DefaultApolloExtensions()
+	ext.PersistedQuery.Sha256Hash = "G7WwJGKvTBVb-BXhZNSVMw"
+	return &SendMessageEventMutationPayload{
+		OperationName: "SendMessageEventMutation",
+		Variables:     SendMessageEventMutationVariables{EncodedMessageEvent: encodedMessageEvent},
+		Extensions:    ext,
+	}
+}
+
 type GenerateXChatTokenMutationPayload struct {
 	Variables  string         `json:"variables"`
 	Features   map[string]any `json:"features,omitempty"`

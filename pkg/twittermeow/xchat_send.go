@@ -26,9 +26,9 @@ func (c *Client) SendXChatReadReceipt(ctx context.Context, conversationID, lastR
 		return errors.New("last read event ID is required")
 	}
 
-	seenAt := time.Now()
+	createdAt := time.Now()
 	if readAt.IsZero() {
-		readAt = seenAt
+		readAt = createdAt
 	}
 
 	senderID := c.GetCurrentUserID()
@@ -47,13 +47,13 @@ func (c *Client) SendXChatReadReceipt(ctx context.Context, conversationID, lastR
 	}
 	event, err := buildXChatReadReceiptEvent(
 		uuid.NewString(), senderID, conversationID, conversationToken,
-		lastReadEventID, readAt, seenAt, keyPair,
+		lastReadEventID, createdAt, readAt, keyPair,
 	)
 	if err != nil {
 		return err
 	}
 
-	return c.SendXChatPayload(ctx, &payload.Message{MessageEvent: event})
+	return c.sendMessageEventMutation(ctx, event)
 }
 
 func buildXChatReadReceiptEvent(
@@ -83,22 +83,17 @@ func buildXChatReadReceiptEvent(
 		return nil, fmt.Errorf("encode signing public key: %w", err)
 	}
 
-	relaySource := int32(0)
-	isGrok := false
 	sigVersion := crypto.SignatureVersion7
 	return &payload.MessageEvent{
-		MessageId:          &messageID,
-		SenderId:           &senderID,
-		ConversationId:     &conversationID,
-		ConversationToken:  &conversationToken,
-		CreatedAtMsec:      &createdAtMsec,
-		RelaySource:        &relaySource,
-		PreviousSequenceId: &lastReadEventID,
+		MessageId:         &messageID,
+		SenderId:          &senderID,
+		ConversationId:    &conversationID,
+		ConversationToken: &conversationToken,
+		CreatedAtMsec:     &createdAtMsec,
 		Detail: &payload.MessageEventDetail{
 			MarkConversationReadEvent: &payload.MarkConversationReadEvent{
 				SeenUntilSequenceId: &lastReadEventID,
 				SeenAtMillis:        &seenAtMillis,
-				IsGrok:              &isGrok,
 			},
 		},
 		MessageEventSignature: &payload.MessageEventSignature{
