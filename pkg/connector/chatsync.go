@@ -43,6 +43,8 @@ import (
 const (
 	ConversationTypeOneToOne = "ONE_TO_ONE"
 	ConversationTypeGroupDM  = "GROUP_DM"
+	// Bounds requests when older pages hold only XChat conversations or duplicates.
+	maxOlderTrustedRESTInboxPages = 20
 )
 
 func isXChatPortalForLogin(portal *bridgev2.Portal, loginID networkid.UserLoginID) bool {
@@ -676,7 +678,7 @@ func (tc *TwitterClient) syncOlderTrustedRESTChannels(ctx context.Context, initi
 	status := initial.InboxTimelines.Trusted.Status
 	query := payload.DMRequestQuery{}.Default()
 	query.FilterLowQuality = false
-	for status == types.PaginationStatusHasMore && minID != "" && ctx.Err() == nil && (limit <= 0 || syncedDMs < limit) {
+	for status == types.PaginationStatusHasMore && minID != "" && ctx.Err() == nil && (limit <= 0 || syncedDMs < limit && olderPages < maxOlderTrustedRESTInboxPages) {
 		query.MaxID = minID
 		older, err := tc.client.GetTrustedInboxTimeline(ctx, &query)
 		if err != nil {
