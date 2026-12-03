@@ -47,7 +47,7 @@ func (tc *TwitterClient) noteXChatRuntime(gen uint64, state twittermeow.XChatSoc
 	tc.setRuntimeLink(false, link, gen)
 }
 
-// The socket has not started yet, so a lifted restriction is reported as connecting.
+// The socket has not started yet, so a lifted restriction is reported as connecting unless a full sync already published.
 func (tc *TwitterClient) clearRestrictedState(gen uint64) {
 	tc.runtimeMu.Lock()
 	defer tc.runtimeMu.Unlock()
@@ -55,6 +55,10 @@ func (tc *TwitterClient) clearRestrictedState(gen uint64) {
 		return
 	}
 	tc.xchatLink = runtimeLink{}
+	if tc.runtimeStarted {
+		tc.sendRuntimeState(tc.syncInProgressStateLocked())
+		return
+	}
 	tc.sendRuntimeState(status.BridgeState{StateEvent: status.StateConnecting})
 }
 
@@ -83,12 +87,16 @@ func (tc *TwitterClient) publishSyncInProgress(gen uint64) {
 		return
 	}
 	tc.runtimeStarted = true
+	tc.sendRuntimeState(tc.syncInProgressStateLocked())
+}
+
+func (tc *TwitterClient) syncInProgressStateLocked() status.BridgeState {
 	state := tc.runtimeBridgeStateLocked()
 	if state.StateEvent == status.StateConnected {
 		state.Reason = "sync_in_progress"
 		state.Info = map[string]any{"sync": "in_progress"}
 	}
-	tc.sendRuntimeState(state)
+	return state
 }
 
 func (tc *TwitterClient) publishRuntimeState() {
