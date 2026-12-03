@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
@@ -368,10 +367,20 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 		keyVersion := ptr.Val(ckce.ConversationKeyVersion)
 		convKeyBytes, err := crypto.UnwrapConversationKey(ourEncryptedKey, signingKey.DecryptKeyB64)
 		if errors.Is(err, crypto.ErrKeyNotForUs) {
-			err = fmt.Errorf("public key version %q, own public key version %q, %d keys for us: %w", ourPublicKeyVersion, signingKey.KeyVersion, ownKeyCount, err)
+			c.Logger.Debug().
+				Str("conversation_id", conversationID).
+				Str("key_version", keyVersion).
+				Str("public_key_version", ourPublicKeyVersion).
+				Str("own_public_key_version", signingKey.KeyVersion).
+				Int("own_key_count", ownKeyCount).
+				Msg("Conversation key in key change event is not encrypted for our key pair")
 			if keyVersion != "" {
-				err = keyNotForUsError{keyVersion: keyVersion, err: err}
+				if putErr := c.keyManager.PutConversationKeyNotForUs(ctx, conversationID, keyVersion); putErr != nil {
+					eventErrs = append(eventErrs, fmt.Errorf("store conversation key event %d: %w", index, putErr))
+				}
+				continue
 			}
+			err = fmt.Errorf("public key version %q, own public key version %q, %d keys for us: %w", ourPublicKeyVersion, signingKey.KeyVersion, ownKeyCount, err)
 		}
 		if err != nil {
 			eventErrs = append(eventErrs, fmt.Errorf("unwrap conversation key event %d: %w", index, err))
@@ -403,29 +412,4 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 		}
 	}
 	return errors.Join(eventErrs...)
-}
-
-type keyNotForUsError struct {
-	keyVersion string
-	err        error
-}
-
-func (e keyNotForUsError) Error() string {
-	return e.err.Error()
-}
-
-func (e keyNotForUsError) Unwrap() error {
-	return e.err
-}
-
-func isKeyNotForUs(err error, keyVersion string) bool {
-	switch e := err.(type) {
-	case keyNotForUsError:
-		return e.keyVersion == keyVersion
-	case interface{ Unwrap() []error }:
-		return slices.ContainsFunc(e.Unwrap(), func(err error) bool { return isKeyNotForUs(err, keyVersion) })
-	case interface{ Unwrap() error }:
-		return isKeyNotForUs(e.Unwrap(), keyVersion)
-	}
-	return false
 }
