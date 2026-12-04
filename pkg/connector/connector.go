@@ -38,6 +38,7 @@ var _ bridgev2.NetworkConnector = (*TwitterConnector)(nil)
 var _ bridgev2.ProxyingNetwork = (*TwitterConnector)(nil)
 
 func (tc *TwitterConnector) Init(bridge *bridgev2.Bridge) {
+	initCapsOnce.Do(initCaps)
 	tc.br = bridge
 }
 

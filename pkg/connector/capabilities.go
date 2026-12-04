@@ -20,6 +20,7 @@ import (
 	"context"
 	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"go.mau.fi/util/ffmpeg"
@@ -46,7 +47,7 @@ func (tc *TwitterConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabiliti
 }
 
 func (tc *TwitterConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 15
+	return 1, 16
 }
 
 func supportedIfFFmpeg() event.CapabilitySupportLevel {
@@ -81,114 +82,119 @@ var disappearingCaps = &event.DisappearingTimerCapability{
 const MaxFileSize = 100 * 1024 * 1024
 const maxXChatGIFSize = 15 * 1024 * 1024
 
-var groupCaps = &event.RoomFeatures{
-	ID: capID(),
-	//Formatting: map[event.FormattingFeature]event.CapabilitySupportLevel{
-	//	event.FmtUserLink: event.CapLevelFullySupported,
-	//},
-	File: event.FileFeatureMap{
-		event.MsgImage: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"image/jpeg": event.CapLevelFullySupported,
-				"image/png":  event.CapLevelFullySupported,
-				"image/gif":  event.CapLevelFullySupported,
-				"image/webp": event.CapLevelFullySupported,
-			},
-			Caption:          event.CapLevelFullySupported,
-			MaxCaptionLength: MaxTextLength,
-			MaxSize:          5 * 1024 * 1024,
-		},
-		event.MsgVideo: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"video/mp4":       event.CapLevelFullySupported,
-				"video/quicktime": event.CapLevelFullySupported,
-			},
-			Caption:          event.CapLevelFullySupported,
-			MaxCaptionLength: MaxTextLength,
-			MaxSize:          15 * 1024 * 1024,
-		},
-		event.CapMsgGIF: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"image/gif": event.CapLevelFullySupported,
-				"video/mp4": event.CapLevelFullySupported,
-			},
-			Caption:          event.CapLevelFullySupported,
-			MaxCaptionLength: MaxTextLength,
-			MaxSize:          maxXChatGIFSize,
-		},
-		event.CapMsgSticker: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"image/jpeg": event.CapLevelFullySupported,
-				"image/png":  event.CapLevelFullySupported,
-				"image/gif":  event.CapLevelFullySupported,
-				"image/webp": event.CapLevelFullySupported,
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: 5 * 1024 * 1024,
-		},
-		event.CapMsgVoice: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"audio/mp4":  event.CapLevelFullySupported,
-				"audio/ogg":  supportedIfFFmpeg(),
-				"audio/webm": supportedIfFFmpeg(),
-				"audio/mpeg": supportedIfFFmpeg(),
-				"audio/aac":  supportedIfFFmpeg(),
-			},
-			Caption: event.CapLevelDropped,
-			MaxSize: MaxFileSize,
-		},
-		event.MsgAudio: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"audio/*": event.CapLevelFullySupported,
-			},
-			Caption:          event.CapLevelFullySupported,
-			MaxCaptionLength: MaxTextLength,
-			MaxSize:          MaxFileSize,
-		},
-		event.MsgFile: {
-			MimeTypes: map[string]event.CapabilitySupportLevel{
-				"*/*": event.CapLevelFullySupported,
-			},
-			Caption:          event.CapLevelFullySupported,
-			MaxCaptionLength: MaxTextLength,
-			MaxSize:          MaxFileSize,
-		},
-	},
-	MemberActions: map[event.MemberAction]event.CapabilitySupportLevel{
-		event.MemberActionInvite: event.CapLevelFullySupported,
-	},
-	State: event.StateFeatureMap{
-		event.StateRoomName.Type:                {Level: event.CapLevelFullySupported},
-		event.StateRoomAvatar.Type:              {Level: event.CapLevelFullySupported},
-		event.StateBeeperDisappearingTimer.Type: {Level: event.CapLevelFullySupported},
-	},
-
-	MaxTextLength: MaxTextLength,
-
-	Reply: event.CapLevelFullySupported,
-
-	Edit:         event.CapLevelFullySupported,
-	EditMaxCount: 10,
-	EditMaxAge:   ptr.Ptr(jsontime.S(15 * time.Minute)),
-	Reaction:     event.CapLevelFullySupported,
-	Delete:       event.CapLevelFullySupported,
-	DeleteForMe:  true,
-
-	DeleteChat:            true,
-	DeleteChatForEveryone: false,
-
-	DisappearingTimer: disappearingCaps,
-
-	MessageRequest: &event.MessageRequestFeatures{
-		AcceptWithButton: event.CapLevelFullySupported,
-	},
-}
-
-var dmCaps = ptr.Clone(groupCaps)
+var groupCaps *event.RoomFeatures
+var dmCaps *event.RoomFeatures
 var selfDMCaps *event.RoomFeatures
-var xchatGroupCaps = ptr.Clone(groupCaps)
+var xchatGroupCaps *event.RoomFeatures
+var initCapsOnce sync.Once
 
-func init() {
+func initCaps() {
+	groupCaps = &event.RoomFeatures{
+		ID: capID(),
+		//Formatting: map[event.FormattingFeature]event.CapabilitySupportLevel{
+		//	event.FmtUserLink: event.CapLevelFullySupported,
+		//},
+		File: event.FileFeatureMap{
+			event.MsgImage: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"image/jpeg": event.CapLevelFullySupported,
+					"image/png":  event.CapLevelFullySupported,
+					"image/gif":  event.CapLevelFullySupported,
+					"image/webp": event.CapLevelFullySupported,
+				},
+				Caption:          event.CapLevelFullySupported,
+				MaxCaptionLength: MaxTextLength,
+				MaxSize:          5 * 1024 * 1024,
+			},
+			event.MsgVideo: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"video/mp4":       event.CapLevelFullySupported,
+					"video/quicktime": event.CapLevelFullySupported,
+				},
+				Caption:          event.CapLevelFullySupported,
+				MaxCaptionLength: MaxTextLength,
+				MaxSize:          15 * 1024 * 1024,
+			},
+			event.CapMsgGIF: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"image/gif": event.CapLevelFullySupported,
+					"video/mp4": event.CapLevelFullySupported,
+				},
+				Caption:          event.CapLevelFullySupported,
+				MaxCaptionLength: MaxTextLength,
+				MaxSize:          maxXChatGIFSize,
+			},
+			event.CapMsgSticker: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"image/jpeg": event.CapLevelFullySupported,
+					"image/png":  event.CapLevelFullySupported,
+					"image/gif":  event.CapLevelFullySupported,
+					"image/webp": event.CapLevelFullySupported,
+				},
+				Caption: event.CapLevelDropped,
+				MaxSize: 5 * 1024 * 1024,
+			},
+			event.CapMsgVoice: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"audio/mp4":  event.CapLevelFullySupported,
+					"audio/ogg":  supportedIfFFmpeg(),
+					"audio/webm": supportedIfFFmpeg(),
+					"audio/mpeg": supportedIfFFmpeg(),
+					"audio/aac":  supportedIfFFmpeg(),
+				},
+				Caption: event.CapLevelDropped,
+				MaxSize: MaxFileSize,
+			},
+			event.MsgAudio: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"audio/*": event.CapLevelFullySupported,
+				},
+				Caption:          event.CapLevelFullySupported,
+				MaxCaptionLength: MaxTextLength,
+				MaxSize:          MaxFileSize,
+			},
+			event.MsgFile: {
+				MimeTypes: map[string]event.CapabilitySupportLevel{
+					"*/*": event.CapLevelFullySupported,
+				},
+				Caption:          event.CapLevelFullySupported,
+				MaxCaptionLength: MaxTextLength,
+				MaxSize:          MaxFileSize,
+			},
+		},
+		MemberActions: map[event.MemberAction]event.CapabilitySupportLevel{
+			event.MemberActionInvite: event.CapLevelFullySupported,
+		},
+		State: event.StateFeatureMap{
+			event.StateRoomName.Type:                {Level: event.CapLevelFullySupported},
+			event.StateRoomAvatar.Type:              {Level: event.CapLevelFullySupported},
+			event.StateBeeperDisappearingTimer.Type: {Level: event.CapLevelFullySupported},
+		},
+
+		MaxTextLength: MaxTextLength,
+
+		Reply: event.CapLevelFullySupported,
+
+		Edit:         event.CapLevelFullySupported,
+		EditMaxCount: 10,
+		EditMaxAge:   ptr.Ptr(jsontime.S(15 * time.Minute)),
+		Reaction:     event.CapLevelFullySupported,
+		Delete:       event.CapLevelFullySupported,
+		DeleteForMe:  true,
+
+		DeleteChat:            true,
+		DeleteChatForEveryone: false,
+
+		DisappearingTimer: disappearingCaps,
+
+		MessageRequest: &event.MessageRequestFeatures{
+			AcceptWithButton: event.CapLevelFullySupported,
+		},
+	}
+
+	dmCaps = ptr.Clone(groupCaps)
+	xchatGroupCaps = ptr.Clone(groupCaps)
+
 	xchatGroupCaps.State = event.StateFeatureMap{
 		event.StateRoomName.Type:                {Level: event.CapLevelFullySupported},
 		event.StateRoomAvatar.Type:              {Level: event.CapLevelFullySupported},
