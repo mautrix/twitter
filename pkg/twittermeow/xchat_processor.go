@@ -276,16 +276,47 @@ func (p *XChatEventProcessor) ResolveInboxItemFailures(ctx context.Context, item
 			maxSequenceID = *evt.SequenceId
 		}
 	}
+	if maxSequenceID == "" {
+		return nil
+	}
+	resolved, pending, err := p.dropFailedEvents(ctx, conversationID, func(sequenceID string) bool {
+		return compareXChatSequenceIDs(sequenceID, maxSequenceID) <= 0
+	})
+	if err != nil || resolved == 0 {
+		return err
+	}
+	p.log.Info().
+		Str("conversation_id", conversationID).
+		Int("resolved_failed_events", resolved).
+		Int("pending_failed_events", pending).
+		Msg("Dropped pending XChat event failures covered by inbox sync")
+	return nil
+}
+
+func (p *XChatEventProcessor) dropDeletedFailedEvents(ctx context.Context, conversationID string, deleted func(sequenceID string) bool) error {
+	resolved, pending, err := p.dropFailedEvents(ctx, conversationID, deleted)
+	if err != nil || resolved == 0 {
+		return err
+	}
+	p.log.Info().
+		Str("conversation_id", conversationID).
+		Int("resolved_failed_events", resolved).
+		Int("pending_failed_events", pending).
+		Msg("Dropped pending XChat event failures for deleted messages")
+	return nil
+}
+
+func (p *XChatEventProcessor) dropFailedEvents(ctx context.Context, conversationID string, drop func(sequenceID string) bool) (resolved, pending int, err error) {
 	p.failedEventLock.Lock()
 	defer p.failedEventLock.Unlock()
 	p.sequenceStateLock.Lock()
-	if p.persistFailure == nil || conversationID == "" || maxSequenceID == "" {
+	if p.persistFailure == nil || conversationID == "" {
 		p.sequenceStateLock.Unlock()
-		return nil
+		return 0, 0, nil
 	}
 	var next map[string]string
 	for sequenceID, failedConversationID := range p.failedEvents {
-		if failedConversationID == conversationID && compareXChatSequenceIDs(sequenceID, maxSequenceID) <= 0 {
+		if failedConversationID == conversationID && drop(sequenceID) {
 			if next == nil {
 				next = maps.Clone(p.failedEvents)
 			}
@@ -294,26 +325,21 @@ func (p *XChatEventProcessor) ResolveInboxItemFailures(ctx context.Context, item
 	}
 	if next == nil {
 		p.sequenceStateLock.Unlock()
-		return nil
+		return 0, 0, nil
 	}
-	resolved := len(p.failedEvents) - len(next)
+	resolved = len(p.failedEvents) - len(next)
 	persist := p.persistFailure
 	p.sequenceStateLock.Unlock()
-	err := persist(context.WithoutCancel(ctx), next)
+	err = persist(context.WithoutCancel(ctx), next)
 	p.sequenceStateLock.Lock()
 	defer p.sequenceStateLock.Unlock()
 	if err != nil {
 		p.persistenceErr = fmt.Errorf("%w: %w", ErrXChatFailurePersistence, err)
-		return p.persistenceErr
+		return 0, 0, p.persistenceErr
 	}
 	p.persistenceErr = nil
 	p.failedEvents = next
-	p.log.Info().
-		Str("conversation_id", conversationID).
-		Int("resolved_failed_events", resolved).
-		Int("pending_failed_events", len(next)).
-		Msg("Dropped pending XChat event failures covered by inbox sync")
-	return nil
+	return resolved, len(next), nil
 }
 
 // SetEventHandler sets the handler for processed XChat events.
@@ -680,7 +706,12 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 		return p.processMessageCreateEvent(ctx, evt, detail.MessageCreateEvent)
 
 	case detail.MessageDeleteEvent != nil:
-		return p.emitEvent(ctx, convertXChatMessageDelete(evt, detail.MessageDeleteEvent))
+		if err := p.emitEvent(ctx, convertXChatMessageDelete(evt, detail.MessageDeleteEvent)); err != nil {
+			return err
+		}
+		return p.dropDeletedFailedEvents(ctx, conversationID, func(sequenceID string) bool {
+			return slices.Contains(detail.MessageDeleteEvent.SequenceIds, sequenceID)
+		})
 
 	case detail.MessageTypingEvent != nil:
 		convID, senderID := convertXChatTypingEvent(evt, detail.MessageTypingEvent)
@@ -698,7 +729,12 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 		return p.processConversationKeyChange(ctx, evt, detail.ConversationKeyChangeEvent)
 
 	case detail.ConversationDeleteEvent != nil:
-		return p.emitEvent(ctx, convertXChatConversationDelete(evt, detail.ConversationDeleteEvent))
+		if err := p.emitEvent(ctx, convertXChatConversationDelete(evt, detail.ConversationDeleteEvent)); err != nil {
+			return err
+		}
+		return p.dropDeletedFailedEvents(ctx, ptr.Val(detail.ConversationDeleteEvent.ConversationId), func(failedSequenceID string) bool {
+			return compareXChatSequenceIDs(failedSequenceID, sequenceID) <= 0
+		})
 
 	case detail.MarkConversationReadEvent != nil:
 		return p.emitEvent(ctx, convertXChatMarkReadEvent(evt, detail.MarkConversationReadEvent))
