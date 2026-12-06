@@ -15,7 +15,35 @@ const defaultXChatGapCatchupMessages = 50
 
 type xchatGapCatchupState struct {
 	sync.Mutex
-	anchor *database.Message
+	anchor         *database.Message
+	checkedThrough string
+}
+
+func (tc *TwitterClient) xchatGapCheckedThrough(conversationID, sequenceID string) bool {
+	if sequenceID == "" {
+		return false
+	}
+	stateValue, ok := tc.xchatGapCatchupStates.Load(conversationID)
+	if !ok {
+		return false
+	}
+	state := stateValue.(*xchatGapCatchupState)
+	state.Lock()
+	defer state.Unlock()
+	return state.checkedThrough != "" && compareIntStrings(sequenceID, state.checkedThrough) <= 0
+}
+
+func (tc *TwitterClient) markXChatGapCheckedThrough(conversationID, sequenceID string) {
+	if sequenceID == "" {
+		return
+	}
+	stateValue, _ := tc.xchatGapCatchupStates.LoadOrStore(conversationID, &xchatGapCatchupState{})
+	state := stateValue.(*xchatGapCatchupState)
+	state.Lock()
+	defer state.Unlock()
+	if compareIntStrings(sequenceID, state.checkedThrough) > 0 {
+		state.checkedThrough = sequenceID
+	}
 }
 
 func sendXChatGapBatches(messageCount, batchSize int, send func(start, end int, final bool) error) error {

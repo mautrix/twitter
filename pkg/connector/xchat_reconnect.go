@@ -272,7 +272,8 @@ func (tc *TwitterClient) processXChatInboxPage(
 					return pageCtx.Err()
 				}
 			}
-			repairConversationGap := latestMessage != nil && keyErr == nil && syncErr == nil && ((repairTruncatedItems && item.HasMore && !xchatItemReachesMessage(item, latestMessage)) ||
+			itemSequenceID := xchatItemMaxSequenceID(item)
+			repairConversationGap := latestMessage != nil && keyErr == nil && syncErr == nil && ((repairTruncatedItems && item.HasMore && !xchatItemReachesMessage(item, latestMessage) && !tc.xchatGapCheckedThrough(conversationID, itemSequenceID)) ||
 				processor.ConversationGapUnresolved(conversationID))
 			if repairConversationGap {
 				if gapErr := tc.catchupXChatConversationGap(pageCtx, conversationID, "", ""); gapErr != nil {
@@ -283,6 +284,7 @@ func (tc *TwitterClient) processXChatInboxPage(
 					processor.MarkConversationGapUnresolved(conversationID)
 				} else {
 					processor.MarkConversationCaughtUp(conversationID)
+					tc.markXChatGapCheckedThrough(conversationID, itemSequenceID)
 				}
 			}
 
