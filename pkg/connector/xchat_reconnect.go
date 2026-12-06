@@ -242,6 +242,7 @@ func (tc *TwitterClient) processXChatInboxPage(
 		}
 		g.Go(func() error {
 			conversationID := item.ConversationDetail.ConversationID
+			handledSequenceID := processor.ConversationSequenceID(conversationID)
 			if tc.isDeletedXChatConversationWithoutRoom(pageCtx, item) {
 				log.Debug().Str("conversation_id", conversationID).Msg("Skipping XChat conversation deleted after its last message")
 				return processor.ResolveInboxItemFailures(pageCtx, item)
@@ -273,7 +274,8 @@ func (tc *TwitterClient) processXChatInboxPage(
 				}
 			}
 			itemSequenceID := xchatItemMaxSequenceID(item)
-			repairConversationGap := latestMessage != nil && keyErr == nil && syncErr == nil && ((repairTruncatedItems && item.HasMore && !xchatItemReachesMessage(item, latestMessage) && !tc.xchatGapCheckedThrough(conversationID, itemSequenceID)) ||
+			itemHandled := itemSequenceID != "" && handledSequenceID != "" && compareIntStrings(itemSequenceID, handledSequenceID) <= 0
+			repairConversationGap := latestMessage != nil && keyErr == nil && syncErr == nil && ((repairTruncatedItems && item.HasMore && !itemHandled && !xchatItemReachesMessage(item, latestMessage)) ||
 				processor.ConversationGapUnresolved(conversationID))
 			if repairConversationGap {
 				if gapErr := tc.catchupXChatConversationGap(pageCtx, conversationID, "", ""); gapErr != nil {
@@ -284,7 +286,6 @@ func (tc *TwitterClient) processXChatInboxPage(
 					processor.MarkConversationGapUnresolved(conversationID)
 				} else {
 					processor.MarkConversationCaughtUp(conversationID)
-					tc.markXChatGapCheckedThrough(conversationID, itemSequenceID)
 				}
 			}
 
