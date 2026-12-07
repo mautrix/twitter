@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -30,6 +31,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
@@ -794,6 +796,10 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 		conversationID = e.ConversationID
 	case *types.PollingError:
 		// Handle polling errors
+		if errors.Is(e.Error, twittermeow.ErrNotActive) {
+			log.Warn().Err(e.Error).Msg("X rejected legacy DM polling for this account, continuing with X Chat only")
+			return false
+		}
 		if e.IsAuth {
 			log.Warn().Err(e.Error).Msg("Authentication error during polling")
 			tc.userLogin.BridgeState.Send(status.BridgeState{
