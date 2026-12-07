@@ -145,6 +145,9 @@ func (tc *TwitterClient) ensurePortalForConversationLocked(ctx context.Context, 
 		log.Warn().Err(err).Msg("Failed to sync channel for fetched conversation data")
 		return portal, err
 	}
+	if latestMessage != nil && item.HasMore && !xchatItemReachesMessage(item, latestMessage) {
+		tc.xchatUncheckedInboxGaps.Store(conversationID, struct{}{})
+	}
 
 	// Process messages/read events to backfill and register any keys embedded there
 	bootstrapCtx := context.WithValue(ctx, ensurePortalContextKey{}, true)

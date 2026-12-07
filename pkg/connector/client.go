@@ -64,9 +64,10 @@ type TwitterClient struct {
 	connectCancel  context.CancelFunc
 	connectRunLock sync.Mutex
 
-	xchatInboxSyncLock    sync.Mutex
-	xchatGapCatchupStates sync.Map
-	xchatFailuresLoaded   bool
+	xchatInboxSyncLock      sync.Mutex
+	xchatGapCatchupStates   sync.Map
+	xchatUncheckedInboxGaps sync.Map
+	xchatFailuresLoaded     bool
 }
 
 var _ bridgev2.NetworkAPI = (*TwitterClient)(nil)

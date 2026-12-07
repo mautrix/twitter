@@ -242,6 +242,7 @@ func (tc *TwitterClient) processXChatInboxPage(
 		}
 		g.Go(func() error {
 			conversationID := item.ConversationDetail.ConversationID
+			handledSequenceID := processor.ConversationSequenceID(conversationID)
 			if tc.isDeletedXChatConversationWithoutRoom(pageCtx, item) {
 				log.Debug().Str("conversation_id", conversationID).Msg("Skipping XChat conversation deleted after its last message")
 				return processor.ResolveInboxItemFailures(pageCtx, item)
@@ -272,7 +273,14 @@ func (tc *TwitterClient) processXChatInboxPage(
 					return pageCtx.Err()
 				}
 			}
-			repairConversationGap := latestMessage != nil && keyErr == nil && syncErr == nil && ((repairTruncatedItems && item.HasMore && !xchatItemReachesMessage(item, latestMessage)) ||
+			itemSequenceID := xchatItemGapMaxSequenceID(item)
+			truncated := latestMessage != nil && item.HasMore && !xchatItemReachesMessage(item, latestMessage)
+			if truncated && !repairTruncatedItems {
+				tc.xchatUncheckedInboxGaps.Store(conversationID, struct{}{})
+			}
+			_, unchecked := tc.xchatUncheckedInboxGaps.Load(conversationID)
+			itemHandled := !unchecked && itemSequenceID != "" && handledSequenceID != "" && compareIntStrings(itemSequenceID, handledSequenceID) <= 0
+			repairConversationGap := latestMessage != nil && keyErr == nil && syncErr == nil && ((repairTruncatedItems && truncated && !itemHandled) ||
 				processor.ConversationGapUnresolved(conversationID))
 			if repairConversationGap {
 				if gapErr := tc.catchupXChatConversationGap(pageCtx, conversationID, "", ""); gapErr != nil {
@@ -283,6 +291,7 @@ func (tc *TwitterClient) processXChatInboxPage(
 					processor.MarkConversationGapUnresolved(conversationID)
 				} else {
 					processor.MarkConversationCaughtUp(conversationID)
+					tc.xchatUncheckedInboxGaps.Delete(conversationID)
 				}
 			}
 
@@ -313,6 +322,36 @@ func (tc *TwitterClient) processXChatInboxPage(
 		})
 	}
 	return pageMissing, errors.Join(g.Wait(), processor.FailedEventPersistenceError())
+}
+
+func xchatItemGapMaxSequenceID(item *response.XChatInboxItem) string {
+	if item == nil {
+		return ""
+	}
+	conversationID := item.ConversationDetail.ConversationID
+	maxSeqID := xchatItemMaxSequenceID(item)
+	update := func(raw string) {
+		if raw == "" {
+			return
+		}
+		evt, err := twittermeow.DecodeMessageEvent(raw)
+		if err != nil || evt.SequenceId == nil || *evt.SequenceId == "" {
+			return
+		}
+		if evt.ConversationId != nil && *evt.ConversationId != "" && conversationID != "" && *evt.ConversationId != conversationID {
+			return
+		}
+		if compareIntStrings(*evt.SequenceId, maxSeqID) > 0 {
+			maxSeqID = *evt.SequenceId
+		}
+	}
+	for _, raw := range item.LatestConversationKeyChangeEvents {
+		update(raw)
+	}
+	for _, readEvt := range item.LatestReadEventsPerParticipant {
+		update(readEvt.LatestMarkConversationReadEvent)
+	}
+	return maxSeqID
 }
 
 func xchatItemReachesMessage(item *response.XChatInboxItem, message *database.Message) bool {
