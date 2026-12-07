@@ -542,9 +542,13 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		retryDelay := time.Minute
 		pollingStarted := false
 		for {
-			err := tc.syncUntrustedChannels(ctx)
+			inbox, syncedDMs, err := tc.syncInitialRESTInbox(ctx)
 			if err == nil || twittermeow.IsAuthError(err) {
-				break
+				if !pollingStarted && ctx.Err() == nil {
+					tc.client.StartPolling(ctx)
+				}
+				tc.syncOlderTrustedRESTChannels(ctx, inbox, syncedDMs)
+				return
 			}
 			session := tc.client.GetSession()
 			hasPollingCursor := session != nil && session.PollingCursor != ""
@@ -552,7 +556,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 				Err(err).
 				Dur("retry_in", retryDelay).
 				Bool("has_polling_cursor", hasPollingCursor).
-				Msg("Failed to fetch initial inbox state for untrusted conversations, retrying")
+				Msg("Failed to fetch initial REST inbox state, retrying")
 			if !pollingStarted && hasPollingCursor && ctx.Err() == nil {
 				tc.client.StartPolling(ctx)
 				pollingStarted = true
@@ -561,9 +565,6 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 				return
 			}
 			retryDelay = min(retryDelay*2, 30*time.Minute)
-		}
-		if !pollingStarted && ctx.Err() == nil {
-			tc.client.StartPolling(ctx)
 		}
 	}()
 
