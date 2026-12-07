@@ -796,10 +796,11 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 		conversationID = e.ConversationID
 	case *types.PollingError:
 		// Handle polling errors
-		if e.IsAuth && errors.Is(e.Error, twittermeow.ErrNotActive) {
+		if errors.Is(e.Error, twittermeow.ErrNotActive) {
 			log.Warn().Err(e.Error).Msg("X rejected legacy DM polling for this account, continuing with X Chat only")
 			return false
-		} else if e.IsAuth {
+		}
+		if e.IsAuth {
 			log.Warn().Err(e.Error).Msg("Authentication error during polling")
 			tc.userLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateBadCredentials,
