@@ -87,8 +87,9 @@ func (pc *PollingClient) doPoll(ctx context.Context, gen uint64) {
 			log.Err(err).Msg("Failed to poll for updates")
 			authError := IsAuthError(err)
 			pc.client.eventHandler(&types.PollingError{Error: err, IsAuth: authError, Gen: gen}, nil)
-			// Code 32 is permanent. Restricted accounts keep backing off until a poll succeeds.
-			if errors.Is(err, ErrCouldNotAuthenticate) {
+			// Code 32 is permanent, and code 141 disables legacy DM polling for X Chat-only accounts.
+			// Restricted accounts keep backing off until a poll succeeds.
+			if errors.Is(err, ErrCouldNotAuthenticate) || errors.Is(err, ErrNotActive) {
 				return
 			}
 			failing = true
