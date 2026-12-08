@@ -44,8 +44,16 @@ func conversationReadSenderID(evt *types.ConversationRead, fallback string) stri
 	return fallback
 }
 
-func (tc *TwitterClient) queueRESTReadReceipt(portalKey networkid.PortalKey, senderID, lastReadEventID string, readUpTo time.Time, streamOrder int64) bool {
+func (tc *TwitterClient) queueRESTReadReceipt(ctx context.Context, portalKey networkid.PortalKey, senderID, lastReadEventID string, readUpTo time.Time, streamOrder int64) bool {
 	lastTarget := MakeMessageID(lastReadEventID)
+	if lastTarget != "" {
+		target, err := tc.connector.br.DB.Message.GetLastPartByID(ctx, portalKey.Receiver, lastTarget)
+		if err != nil {
+			tc.userLogin.Log.Warn().Err(err).Str("message_id", string(lastTarget)).Msg("Failed to get REST read receipt target")
+		} else if target != nil && target.Room != portalKey {
+			lastTarget = ""
+		}
+	}
 	var targets []networkid.MessageID
 	if lastTarget != "" {
 		targets = []networkid.MessageID{lastTarget}
@@ -861,7 +869,7 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 		if readUpToStreamOrder == 0 {
 			readUpToStreamOrder = methods.ParseSnowflakeInt(e.ID)
 		}
-		return tc.queueRESTReadReceipt(portalKey, senderID, e.LastReadEventID, readUpTo, readUpToStreamOrder)
+		return tc.queueRESTReadReceipt(ctx, portalKey, senderID, e.LastReadEventID, readUpTo, readUpToStreamOrder)
 	case *types.ConversationDelete:
 		return tc.userLogin.QueueRemoteEvent(&simplevent.ChatDelete{
 			EventMeta: simplevent.EventMeta{

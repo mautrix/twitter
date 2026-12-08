@@ -849,7 +849,7 @@ func (tc *TwitterClient) syncRESTConversation(ctx context.Context, conv *types.C
 			tc.HandlePollingEvent(msg, inbox)
 		}
 	}
-	if queueReceipt && !tc.queueRESTReadReceipt(portal.PortalKey, ParseUserLoginID(tc.userLogin.ID), conv.LastReadEventID, readUpTo, methods.ParseSnowflakeInt(conv.LastReadEventID)) {
+	if queueReceipt && !tc.queueRESTReadReceipt(ctx, portal.PortalKey, ParseUserLoginID(tc.userLogin.ID), conv.LastReadEventID, readUpTo, methods.ParseSnowflakeInt(conv.LastReadEventID)) {
 		log.Warn().Msg("Failed to queue REST inbox read receipt")
 	}
 
