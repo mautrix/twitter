@@ -222,7 +222,8 @@ func TestSubmitUserInputRejectsMissingRequiredCredentialFields(t *testing.T) {
 }
 
 func TestHandleWebLoginCredentialsErrorRetriesRecoverableErrors(t *testing.T) {
-	step, err := handleWebLoginCredentialsError(&twittermeow.WebLoginError{
+	login := &TwitterLogin{}
+	step, err := login.handleWebLoginCredentialsError(&twittermeow.WebLoginError{
 		Code:    32,
 		Message: "Wrong password",
 	})
@@ -233,15 +234,15 @@ func TestHandleWebLoginCredentialsErrorRetriesRecoverableErrors(t *testing.T) {
 		t.Fatalf("handleWebLoginCredentialsError(wrong password) step = %#v, want credentials step", step)
 	}
 
-	step, err = handleWebLoginCredentialsError(&twittermeow.WebLoginError{
+	step, err = login.handleWebLoginCredentialsError(&twittermeow.WebLoginError{
 		Code:    399,
 		Message: "We've temporarily limited your login. Please try again later.",
 	})
 	if err != nil {
 		t.Fatalf("handleWebLoginCredentialsError(temporary limit) error = %v", err)
 	}
-	if step == nil || step.StepID != LoginStepIDCredentials || !strings.Contains(step.Instructions.Text, "Wait a bit") {
-		t.Fatalf("handleWebLoginCredentialsError(temporary limit) step = %#v, want retryable credentials step", step)
+	if step == nil || step.StepID != LoginStepIDCookies || !login.useCookieLogin {
+		t.Fatalf("handleWebLoginCredentialsError(temporary limit) step = %#v, want cookies step", step)
 	}
 }
 
@@ -303,10 +304,8 @@ func TestHandleWebLoginAuthMethodErrorRetriesOnlyUnsupportedSelection(t *testing
 }
 
 func TestHandleWebCastleStageErrorMakesPreludeFailureTerminal(t *testing.T) {
-	step, err := handleWebCastleStageError(
+	step, err := (&TwitterLogin{}).handleWebCastleStageError(
 		webLoginCastleStageBeginTwoFactor,
-		nil,
-		nil,
 		fmt.Errorf("%w: two-factor prelude response", twittermeow.ErrWebLoginUnexpectedSubtask),
 	)
 	if step != nil {
@@ -405,7 +404,7 @@ func TestCreateLoginAcceptsSupportedFlows(t *testing.T) {
 	}
 }
 
-func TestWebCastleLoginUsesJetfuelDocumentMetadataAndReturnsCode399AsRetry(t *testing.T) {
+func TestWebCastleLoginUsesJetfuelDocumentMetadataAndSwitchesCode399ToCookies(t *testing.T) {
 	t.Setenv("TWITTER_JETFUEL_VIEWER_CONTEXT", "0")
 	const mainPageHTML = `<html><head><meta name="twitter-site-verification" content="verification-token"></head><body><script>
 {"country": "US"}
@@ -506,8 +505,8 @@ gt=123456789
 	if err != nil {
 		t.Fatalf("continueWebCastleLogin() error = %v", err)
 	}
-	if step == nil || step.StepID != LoginStepIDCredentials || !strings.Contains(step.Instructions.Text, "Wait a bit") {
-		t.Fatalf("continueWebCastleLogin() step = %#v, want retryable credentials step", step)
+	if step == nil || step.StepID != LoginStepIDCookies || login.webLogin != nil {
+		t.Fatalf("continueWebCastleLogin() step = %#v, want cookies step", step)
 	}
 	if login.webLoginCastleStage != "" {
 		t.Fatalf("Castle stage = %q, want cleared", login.webLoginCastleStage)

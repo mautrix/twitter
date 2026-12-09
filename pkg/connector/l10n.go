@@ -29,8 +29,9 @@ var (
 	msgFieldPINName               = L.Define("login.field.pin.name", "Passcode")
 	msgFieldPINSetupName          = L.Define("login.field.pin.setup.name", "Create your PIN code")
 
-	msgStepCookiesInstructions = L.Define("login.step.cookies.instructions", "Open the Login URL in an Incognito/Private browsing mode. Then, extract the cookies as a JSON object/cURL command copied from the Network tab of your browser's DevTools. After that, close the browser **before** pasting the cookies.\n\nFor example: `{\"ct0\":\"123466-...\",\"auth_token\":\"abcde-...\"}`")
-	msgStepPrepareInstructions = L.Define("login.step.prepare.instructions", "Preparing X login.")
+	msgStepCookiesInstructions      = L.Define("login.step.cookies.instructions", cookiesBody)
+	msgStepCookiesErrorInstructions = L.Define("login.step.cookies.error.instructions", "{error}\n\n"+cookiesBody, withErrorComment)
+	msgStepPrepareInstructions      = L.Define("login.step.prepare.instructions", "Preparing X login.")
 
 	msgStepAccountAccessInstructions = L.Define("login.step.account_access.instructions", "X needs you to verify your account. Complete the steps X shows to continue.")
 
@@ -80,6 +81,7 @@ var (
 	msgErrLoginRejected           = L.Define("login.error.login_rejected", "X rejected this login. Please check the details and try again.")
 	msgErrBadCredentials          = L.Define("login.error.bad_credentials", "X rejected the username or password. Check the details and try again.")
 	msgErrRateLimited             = L.Define("login.error.rate_limited", "X rejected this login attempt. Wait a bit, then try again.")
+	msgErrUseXSignInPage          = L.Define("login.error.use_x_sign_in_page", "X refused this login. Sign in on X's own login page instead.")
 	msgErrLoginRejectedWithReason = L.Define(
 		"login.error.login_rejected_with_reason", "X rejected this login: {reason}",
 		l10n.WithComment("reason is untranslated text from X"),

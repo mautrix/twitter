@@ -317,6 +317,7 @@ const (
 	passcodeBodyRecover = "To retrieve your encrypted messages, please enter your passcode below. For more information see: https://help.x.com/en/using-x/about-chat\n\n" + passcodeResetHint
 	passcodeResetHint   = "Forgot your passcode? Use \"Forgot passcode\" in X Chat on x.com or the X app. Changing it from a phone where X Chat is already open keeps your history; a full reset removes access to older encrypted messages. Then log in again."
 	passcodeBodySetup   = "No PIN code is registered yet. Create your X Chat PIN below."
+	cookiesBody         = "Open the Login URL in an Incognito/Private browsing mode. Then, extract the cookies as a JSON object/cURL command copied from the Network tab of your browser's DevTools. After that, close the browser **before** pasting the cookies.\n\nFor example: `{\"ct0\":\"123466-...\",\"auth_token\":\"abcde-...\"}`"
 )
 
 var (
@@ -559,10 +560,18 @@ func (t *TwitterLogin) start(_ context.Context) (*bridgev2.LoginStep, error) {
 		t.browserHeaders = twittermeow.BrowserHeaders{}
 		return makeCredentialsStep(l10n.Message{}), nil
 	}
+	return makeCookiesStep(l10n.Message{}), nil
+}
+
+func makeCookiesStep(errorLine l10n.Message) *bridgev2.LoginStep {
+	instructions := msgStepCookiesInstructions.Message()
+	if !errorLine.IsZero() {
+		instructions = msgStepCookiesErrorInstructions.Render(l10n.Params{"error": errorLine})
+	}
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeCookies,
 		StepID:       LoginStepIDCookies,
-		Instructions: msgStepCookiesInstructions.Message(),
+		Instructions: instructions,
 		CookiesParams: &bridgev2.LoginCookiesParams{
 			URL: "https://x.com/i/flow/login",
 			Fields: []bridgev2.LoginCookieField{
@@ -582,7 +591,7 @@ func (t *TwitterLogin) start(_ context.Context) (*bridgev2.LoginStep, error) {
 				},
 			},
 		},
-	}, nil
+	}
 }
 
 func (t *TwitterLogin) Cancel() {
@@ -1461,7 +1470,7 @@ func (t *TwitterLogin) continueStartedCredentialsLogin(ctx context.Context, resu
 
 	result, err := t.webLogin.SubmitCredentials(ctx, t.webLoginIdentifier, t.webLoginPassword)
 	if err != nil {
-		return handleWebLoginCredentialsError(err)
+		return t.handleWebLoginCredentialsError(err)
 	}
 	return t.handleWebLoginResult(ctx, result)
 }
@@ -1635,7 +1644,7 @@ func (t *TwitterLogin) continueWebCastleLogin(ctx context.Context) (*bridgev2.Lo
 			}
 			logWebCastleFailure(ctx, stage, err)
 			t.webLoginCastleStage = ""
-			return handleWebCastleStageError(stage, t.webLoginChallenge, t.webLoginMethods, err)
+			return t.handleWebCastleStageError(stage, err)
 		}
 		if stage == webLoginCastleStageAuthMethod {
 			t.webLoginAuthMethod = ""
@@ -1672,14 +1681,14 @@ func logWebCastleFailure(ctx context.Context, stage string, err error) {
 	event.Msg("X Jetfuel Castle stage failed")
 }
 
-func handleWebCastleStageError(stage string, challenge *twittermeow.WebLoginChallenge, methods []twittermeow.WebLoginAuthMethod, err error) (*bridgev2.LoginStep, error) {
+func (t *TwitterLogin) handleWebCastleStageError(stage string, err error) (*bridgev2.LoginStep, error) {
 	switch stage {
 	case webLoginCastleStageIdentifier, webLoginCastleStagePassword, webLoginCastleStageCombined:
-		return handleWebLoginCredentialsError(err)
+		return t.handleWebLoginCredentialsError(err)
 	case webLoginCastleStageText:
-		return handleWebLoginVerificationError(challenge, err)
+		return handleWebLoginVerificationError(t.webLoginChallenge, err)
 	case webLoginCastleStageAuthMethod:
-		return handleWebLoginAuthMethodError(methods, err)
+		return handleWebLoginAuthMethodError(t.webLoginMethods, err)
 	default:
 		return nil, webLoginFailureError(err)
 	}
@@ -1785,7 +1794,7 @@ func (t *TwitterLogin) submitWebVerificationInput(ctx context.Context, input map
 		}
 		result, err = t.webLogin.SubmitPassword(ctx, t.webLoginPassword)
 		if err != nil {
-			return handleWebLoginCredentialsError(err)
+			return t.handleWebLoginCredentialsError(err)
 		}
 	}
 	return t.handleWebLoginResult(ctx, result)
@@ -1817,7 +1826,7 @@ func (t *TwitterLogin) handleWebLoginResult(ctx context.Context, result *twitter
 			}
 			next, err := t.webLogin.SubmitPassword(ctx, t.webLoginPassword)
 			if err != nil {
-				return handleWebLoginCredentialsError(err)
+				return t.handleWebLoginCredentialsError(err)
 			}
 			if next != nil && next.Status != twittermeow.WebLoginStatusNeedsPassword {
 				return t.handleWebLoginResult(ctx, next)
@@ -1845,7 +1854,16 @@ func webLoginUnsupportedInstructions(result *twittermeow.WebLoginResult) l10n.Me
 	return msgErrUnsupportedChallenge.Message()
 }
 
-func handleWebLoginCredentialsError(err error) (*bridgev2.LoginStep, error) {
+func (t *TwitterLogin) handleWebLoginCredentialsError(err error) (*bridgev2.LoginStep, error) {
+	var webErr *twittermeow.WebLoginError
+	if errors.As(err, &webErr) && webErr.Code == 399 {
+		log := t.log()
+		log.Warn().Err(err).Msg("X refused the password login, switching to cookie login")
+		t.resetWebLoginState()
+		t.useCookieLogin = true
+		t.browserHeaders = twittermeow.BrowserHeaders{}
+		return makeCookiesStep(msgErrUseXSignInPage.Message()), nil
+	}
 	if isWebLoginCredentialsInputError(err) {
 		return makeCredentialsStep(webLoginErrorInstructions(err)), nil
 	}
@@ -1880,9 +1898,6 @@ func isWebLoginCredentialsInputError(err error) bool {
 	var webErr *twittermeow.WebLoginError
 	if !errors.As(err, &webErr) {
 		return false
-	}
-	if webErr.Code == 399 {
-		return true
 	}
 	msg := strings.ToLower(strings.TrimSpace(webErr.Message))
 	if webErr.Code != 32 {
