@@ -81,7 +81,7 @@ var (
 	msgErrLoginRejected           = L.Define("login.error.login_rejected", "X rejected this login. Please check the details and try again.")
 	msgErrBadCredentials          = L.Define("login.error.bad_credentials", "X rejected the username or password. Check the details and try again.")
 	msgErrRateLimited             = L.Define("login.error.rate_limited", "X rejected this login attempt. Wait a bit, then try again.")
-	msgErrUseXSignInPage          = L.Define("login.error.use_x_sign_in_page", "X didn't accept a password login from here. Sign in on X's own login page instead.")
+	msgErrUseXSignInPage          = L.Define("login.error.use_x_sign_in_page", "X refused this login. Sign in on X's own login page instead.")
 	msgErrLoginRejectedWithReason = L.Define(
 		"login.error.login_rejected_with_reason", "X rejected this login: {reason}",
 		l10n.WithComment("reason is untranslated text from X"),
