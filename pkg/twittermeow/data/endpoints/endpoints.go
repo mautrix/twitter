@@ -24,6 +24,7 @@ const (
 	INBOX_INITIAL_STATE_URL            = BASE_URL + "/i/api/1.1/dm/inbox_initial_state.json"
 	DM_USER_UPDATES_URL                = BASE_URL + "/i/api/1.1/dm/user_updates.json"
 	TRUSTED_INBOX_TIMELINE_URL         = BASE_URL + "/i/api/1.1/dm/inbox_timeline/trusted.json"
+	INBOX_TIMELINE_URL                 = BASE_URL + "/i/api/1.1/dm/inbox_timeline/%s.json"
 	ACCEPT_CONVERSATION_URL            = BASE_URL + "/i/api/1.1/dm/conversation/%s/accept.json"
 	CONVERSATION_MARK_READ_URL         = BASE_URL + "/i/api/1.1/dm/conversation/%s/mark_read.json"
 	GRAPHQL_MESSAGE_DELETION_MUTATION  = BASE_URL + "/i/api/graphql/BJ6DtxA2llfjnRoRjaiIiw/DMMessageDeleteMutation"
