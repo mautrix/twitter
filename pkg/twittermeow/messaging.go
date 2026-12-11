@@ -1391,12 +1391,31 @@ func (c *Client) GetInitialInboxState(ctx context.Context, params *payload.DMReq
 	return &data, json.Unmarshal(respBody, &data)
 }
 
-func (c *Client) GetTrustedInboxTimeline(ctx context.Context, params *payload.DMRequestQuery) (*response.InboxTimelineResponse, error) {
+// InboxFolder is one of the REST DM inbox timelines.
+type InboxFolder string
+
+const (
+	// InboxFolderTrusted holds accepted conversations.
+	InboxFolderTrusted InboxFolder = "trusted"
+	// InboxFolderUntrusted holds message requests.
+	InboxFolderUntrusted InboxFolder = "untrusted"
+	// InboxFolderUntrustedLowQuality holds the message requests X files as low quality.
+	InboxFolderUntrustedLowQuality InboxFolder = "untrusted_low_quality"
+)
+
+// GetInboxTimeline fetches one page of a REST DM inbox folder. Page backwards with params.MaxID set to the
+// previous page's min_entry_id.
+func (c *Client) GetInboxTimeline(ctx context.Context, folder InboxFolder, params *payload.DMRequestQuery) (*response.InboxTimelineResponse, error) {
+	switch folder {
+	case InboxFolderTrusted, InboxFolderUntrusted, InboxFolderUntrustedLowQuality:
+	default:
+		return nil, fmt.Errorf("unknown inbox folder %q", folder)
+	}
 	encodedQuery, err := params.Encode()
 	if err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("%s?%s", endpoints.TRUSTED_INBOX_TIMELINE_URL, string(encodedQuery))
+	url := fmt.Sprintf(endpoints.INBOX_TIMELINE_URL, folder) + "?" + string(encodedQuery)
 
 	_, respBody, err := c.makeAPIRequest(ctx, apiRequestOpts{
 		URL:            url,
@@ -1409,6 +1428,11 @@ func (c *Client) GetTrustedInboxTimeline(ctx context.Context, params *payload.DM
 
 	data := response.InboxTimelineResponse{}
 	return &data, json.Unmarshal(respBody, &data)
+}
+
+// GetTrustedInboxTimeline fetches one page of the trusted inbox folder.
+func (c *Client) GetTrustedInboxTimeline(ctx context.Context, params *payload.DMRequestQuery) (*response.InboxTimelineResponse, error) {
+	return c.GetInboxTimeline(ctx, InboxFolderTrusted, params)
 }
 
 func (c *Client) GetDMUserUpdates(ctx context.Context, params *payload.DMRequestQuery) (*response.GetDMUserUpdatesResponse, error) {
