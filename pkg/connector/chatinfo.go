@@ -589,6 +589,7 @@ func (tc *TwitterClient) buildChatInfoFromConversationID(ctx context.Context, co
 
 	info := &bridgev2.ChatInfo{
 		Members: tc.buildChatMembersFromUserIDs(ctx, normalizedConversationID, parts, nil),
+		Type:    ptr.Ptr(database.RoomTypeDM),
 	}
 	tc.applySelfDMNameAndAvatar(ctx, normalizedConversationID, info, nil, nil)
 	return info
