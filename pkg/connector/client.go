@@ -54,6 +54,7 @@ type TwitterClient struct {
 	ensurePortalLocks sync.Map
 
 	pollingChatResyncLast sync.Map
+	pollingCursorResetGen atomic.Uint64
 	dmBlockResyncLast     sync.Map
 	dmKeyCreateFailed     sync.Map
 
