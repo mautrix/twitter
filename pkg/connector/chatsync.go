@@ -701,7 +701,7 @@ func (tc *TwitterClient) resetPollingCursor(ctx context.Context, gen uint64) {
 	if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch REST inbox state after polling error")
 		return
-	} else if inbox == nil || inbox.Cursor == "" {
+	} else if inbox == nil || inbox.Cursor == "" || ctx.Err() != nil || !tc.isRuntimeGen(gen) {
 		return
 	}
 	tc.client.GetSession().PollingCursor = inbox.Cursor

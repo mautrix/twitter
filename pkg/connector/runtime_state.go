@@ -24,6 +24,12 @@ func (tc *TwitterClient) resetRuntimeSession() uint64 {
 	return tc.runtimeGen
 }
 
+func (tc *TwitterClient) isRuntimeGen(gen uint64) bool {
+	tc.runtimeMu.Lock()
+	defer tc.runtimeMu.Unlock()
+	return gen == tc.runtimeGen
+}
+
 func (tc *TwitterClient) notePollingRuntime(evt *types.PollingError) {
 	link := runtimeLink{}
 	var gen uint64
