@@ -54,6 +54,7 @@ type TwitterClient struct {
 	ensurePortalLocks sync.Map
 
 	pollingChatResyncLast sync.Map
+	pollingCursorResetGen atomic.Uint64
 	dmBlockResyncLast     sync.Map
 	dmKeyCreateFailed     sync.Map
 
@@ -61,6 +62,7 @@ type TwitterClient struct {
 	pendingMuteEchoes map[networkid.PortalID][]bool
 
 	connectLock    sync.Mutex
+	connectCtx     context.Context
 	connectCancel  context.CancelFunc
 	connectRunLock sync.Mutex
 
@@ -143,6 +145,7 @@ func (tc *TwitterClient) startConnect(ctx context.Context, connect func(context.
 	connectCtx, cancel := context.WithCancel(ctx)
 	tc.connectLock.Lock()
 	previousCancel := tc.connectCancel
+	tc.connectCtx = connectCtx
 	tc.connectCancel = cancel
 	tc.connectLock.Unlock()
 	if previousCancel != nil {
@@ -155,6 +158,15 @@ func (tc *TwitterClient) startConnect(ctx context.Context, connect func(context.
 			connect(connectCtx)
 		}
 	}()
+}
+
+func (tc *TwitterClient) getConnectCtx() context.Context {
+	tc.connectLock.Lock()
+	defer tc.connectLock.Unlock()
+	if tc.connectCtx == nil {
+		return context.Background()
+	}
+	return tc.connectCtx
 }
 
 func (tc *TwitterClient) cancelConnect() {

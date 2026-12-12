@@ -811,10 +811,14 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 			log.Warn().Err(e.Error).Msg("Authentication error during polling")
 		} else if e.Error != nil {
 			log.Warn().Err(e.Error).Msg("Polling error")
+		} else {
+			tc.pollingCursorResetGen.Store(0)
 		}
 		tc.notePollingRuntime(e)
 		if errors.Is(e.Error, twittermeow.ErrCouldNotAuthenticate) {
 			go tc.Disconnect()
+		} else if errors.Is(e.Error, twittermeow.ErrOverCapacity) && tc.pollingCursorResetGen.Load() != e.Gen {
+			tc.resetPollingCursor(log.WithContext(tc.getConnectCtx()), e.Gen)
 		}
 		return true
 	default:
