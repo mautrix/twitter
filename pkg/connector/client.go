@@ -67,6 +67,7 @@ type TwitterClient struct {
 	xchatInboxSyncLock      sync.Mutex
 	xchatGapCatchupStates   sync.Map
 	xchatUncheckedInboxGaps sync.Map
+	xchatRateLimitedGaps    sync.Map
 	xchatFailuresLoaded     bool
 
 	runtimeMu      sync.Mutex

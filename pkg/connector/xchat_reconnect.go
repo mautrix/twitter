@@ -289,9 +289,14 @@ func (tc *TwitterClient) processXChatInboxPage(
 						Str("conversation_id", conversationID).
 						Msg("Failed to repair XChat inbox conversation gap; continuing with latest events")
 					processor.MarkConversationGapUnresolved(conversationID)
+					var rateLimitErr twittermeow.RateLimitError
+					if errors.As(gapErr, &rateLimitErr) {
+						tc.xchatRateLimitedGaps.Store(conversationID, rateLimitErr.Reset)
+					}
 				} else {
 					processor.MarkConversationCaughtUp(conversationID)
 					tc.xchatUncheckedInboxGaps.Delete(conversationID)
+					tc.xchatRateLimitedGaps.Delete(conversationID)
 				}
 			}
 
@@ -322,6 +327,67 @@ func (tc *TwitterClient) processXChatInboxPage(
 		})
 	}
 	return pageMissing, errors.Join(g.Wait(), processor.FailedEventPersistenceError())
+}
+
+const maxXChatGapRepairRateLimitWait = 2 * time.Minute
+
+func (tc *TwitterClient) retryRateLimitedXChatGapRepairs(ctx context.Context, log *zerolog.Logger) {
+	processor := tc.client.GetXChatProcessor()
+	var conversationIDs []string
+	var reset time.Time
+	tc.xchatRateLimitedGaps.Range(func(key, value any) bool {
+		tc.xchatRateLimitedGaps.Delete(key)
+		conversationID := key.(string)
+		if !processor.ConversationGapUnresolved(conversationID) {
+			return true
+		}
+		conversationIDs = append(conversationIDs, conversationID)
+		if conversationReset := value.(time.Time); conversationReset.After(reset) {
+			reset = conversationReset
+		}
+		return true
+	})
+	if len(conversationIDs) == 0 {
+		return
+	}
+	wait := time.Until(reset)
+	if wait > maxXChatGapRepairRateLimitWait {
+		log.Warn().
+			Int("conversations", len(conversationIDs)).
+			Time("rate_limit_reset", reset).
+			Msg("Not retrying rate limited XChat gap repairs because the rate limit lasts too long")
+		return
+	}
+	log.Info().
+		Int("conversations", len(conversationIDs)).
+		Dur("wait", wait).
+		Msg("Retrying rate limited XChat gap repairs after the rate limit resets")
+	select {
+	case <-time.After(wait):
+	case <-ctx.Done():
+		return
+	}
+	repaired := 0
+	for _, conversationID := range conversationIDs {
+		err := tc.catchupXChatConversationGap(ctx, conversationID, "", "")
+		if err != nil {
+			log.Warn().
+				Err(err).
+				Str("conversation_id", conversationID).
+				Msg("Failed to repair XChat inbox conversation gap after rate limit reset")
+			if errors.Is(err, twittermeow.ErrRatelimitExceeded) || ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		processor.MarkConversationCaughtUp(conversationID)
+		tc.xchatUncheckedInboxGaps.Delete(conversationID)
+		repaired++
+	}
+	log.Info().
+		Int("conversations", len(conversationIDs)).
+		Int("repaired", repaired).
+		Msg("Finished retrying rate limited XChat gap repairs")
 }
 
 func xchatItemGapMaxSequenceID(item *response.XChatInboxItem) string {
@@ -512,6 +578,7 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 		state.Cursor = nil
 	}
 
+	tc.retryRateLimitedXChatGapRepairs(ctx, &log)
 	if !processor.SequenceCheckpointBlocked() {
 		if err := tc.saveXChatInboxCheckpoint(ctx, nil, result.MaxSequenceID, result.MessagePullVersion); err != nil {
 			return nil, err
