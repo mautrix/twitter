@@ -662,17 +662,20 @@ gt=123456789
 	tests := []struct {
 		name             string
 		passwordResponse string
+		wantStepID       string
 		wantInstructions string
 	}{
 		{
 			name:             "repeated password action",
 			passwordResponse: endpoints.JETFUEL_LOGIN_ENTER_PASSWORD_PATH + "\x00password",
+			wantStepID:       LoginStepIDCredentials,
 			wantInstructions: "Check your password",
 		},
 		{
 			name:             "structured actionless",
 			passwordResponse: "/onboarding/web/actions/persist_login_state\x00opaque_field",
-			wantInstructions: "does not support yet",
+			wantStepID:       LoginStepIDCookies,
+			wantInstructions: "Sign in on X's own login page",
 		},
 	}
 
@@ -721,8 +724,8 @@ gt=123456789
 			if err != nil {
 				t.Fatalf("continueWebCastleLogin() error = %v", err)
 			}
-			if step == nil || step.StepID != LoginStepIDCredentials || !strings.Contains(step.Instructions.Text, tc.wantInstructions) {
-				t.Fatalf("continueWebCastleLogin() step = %#v, want credentials step containing %q", step, tc.wantInstructions)
+			if step == nil || step.StepID != tc.wantStepID || !strings.Contains(step.Instructions.Text, tc.wantInstructions) {
+				t.Fatalf("continueWebCastleLogin() step = %#v, want %s step containing %q", step, tc.wantStepID, tc.wantInstructions)
 			}
 			if passwordRequestCount != 1 {
 				t.Fatalf("password request count = %d, want 1", passwordRequestCount)
