@@ -19,7 +19,6 @@ package connector
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,9 +239,6 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		restricted := false
 		for {
 			_, err := tc.client.LoadMessagesPage(ctx)
-			if err == nil && !tc.client.IsLoggedIn() {
-				err = fmt.Errorf("%w: X cleared the auth token", twittermeow.ErrCouldNotAuthenticate)
-			}
 			if err == nil {
 				if meta.Session != nil && meta.Session.PollingCursor != "" {
 					tc.client.GetSession().PollingCursor = meta.Session.PollingCursor
