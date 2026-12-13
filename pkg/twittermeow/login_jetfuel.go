@@ -31,6 +31,7 @@ const (
 	jetfuelHeaderTheme   = "dark"
 
 	WebLoginSubtaskJetfuelUnsupportedResponse = "JetfuelUnsupportedResponse"
+	WebLoginSubtaskJetfuelLoginAcidGate       = "JetfuelLoginAcidGate"
 )
 
 var (
@@ -58,6 +59,7 @@ type jetfuelLoginState struct {
 	verificationFields []string
 	verificationMethod *WebLoginAuthMethod
 	twoFactorAction    string
+	loginAcidAction    string
 	twoFactorMethods   []WebLoginAuthMethod
 	sessionToken       string
 	userID             string
@@ -352,7 +354,51 @@ func (wls *WebLoginSession) submitJetfuelPassword(ctx context.Context, password 
 		wls.logUnsupportedJetfuelResponse(ctx, "password_rejected", submittedAction, parsed)
 		return nil, ErrWebLoginPasswordRejected
 	}
+	if action := parsed.loginAcidAction(); action != "" && wls.client.JetfuelCastleTokenInfo().HasPrelude() {
+		wls.logUnsupportedJetfuelResponse(ctx, "password", submittedAction, parsed)
+		wls.jetfuel.loginAcidAction = action
+		wls.jetfuel.fromPreludeGate = parsed.hasField("from_prelude_gate")
+		return &WebLoginResult{
+			Status:           WebLoginStatusUnsupported,
+			CurrentSubtaskID: WebLoginSubtaskJetfuelLoginAcidGate,
+		}, nil
+	}
 	return wls.handleUnsupportedJetfuelResponse(ctx, "password", submittedAction, parsed)
+}
+
+func (wls *WebLoginSession) PrepareWebviewLoginAcidSubmit() *JetfuelWebviewRequest {
+	if wls.jetfuel == nil || wls.jetfuel.loginAcidAction == "" {
+		return nil
+	}
+	fullURL := endpoints.JETFUEL_BASE_URL + ensureLeadingSlash(wls.jetfuel.loginAcidAction)
+	req := &JetfuelWebviewRequest{
+		URL:     fullURL,
+		Form:    make(map[string]string),
+		Headers: wls.client.jetfuelWebviewHeaders(fullURL),
+	}
+	if wls.jetfuel.fromPreludeGate {
+		req.Form["from_prelude_gate"] = "1"
+	}
+	if wls.jetfuel.sessionToken != "" {
+		req.Form["session_token"] = wls.jetfuel.sessionToken
+	}
+	return req
+}
+
+func (wls *WebLoginSession) SubmitWebviewLoginAcidResponse(ctx context.Context, status string, body []byte) (*WebLoginResult, error) {
+	if wls.jetfuel == nil || wls.jetfuel.loginAcidAction == "" {
+		return nil, fmt.Errorf("%w: jetfuel login acid action is missing", ErrWebLoginUnexpectedSubtask)
+	}
+	action := wls.jetfuel.loginAcidAction
+	wls.jetfuel.loginAcidAction = ""
+	if wls.client.LogRedactedLoginResponses {
+		wls.client.logRedactedJetfuelResponse(ctx, http.MethodPost, action, nil, nil, body)
+	}
+	wls.client.Logger.Info().
+		Str("webview_status", status).
+		Int("response_bytes", len(body)).
+		Msg("Captured X login acid response from client webview")
+	return wls.handleUnsupportedJetfuelResponse(ctx, "login_acid", action, parseJetfuelLoginResponse(body))
 }
 
 func (wls *WebLoginSession) logUnsupportedJetfuelResponse(
@@ -1131,6 +1177,15 @@ func (jfr jetfuelLoginResponse) passwordAction() string {
 	}
 	if jfr.hasField("password") || strings.Contains(jfr.text(), "password") {
 		return endpoints.JETFUEL_LOGIN_ENTER_PASSWORD_PATH
+	}
+	return ""
+}
+
+func (jfr jetfuelLoginResponse) loginAcidAction() string {
+	for _, path := range jfr.paths {
+		if strings.Contains(strings.ToLower(path), "begin_login_acid") {
+			return path
+		}
 	}
 	return ""
 }

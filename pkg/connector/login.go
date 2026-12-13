@@ -116,6 +116,7 @@ const (
 	webLoginCastleStageCombined       = "combined"
 	webLoginCastleStageBeginTwoFactor = "begin_two_factor"
 	webLoginCastleStageAuthMethod     = "auth_method"
+	webLoginCastleStageLoginAcid      = "login_acid"
 	webLoginCastleStageText           = "text"
 	webLoginCastleStageSSO            = "sso"
 	castleTokenWebviewURL             = "https://x.com/robots.txt"
@@ -1518,7 +1519,8 @@ func (t *TwitterLogin) submitWebCastleTokenInput(ctx context.Context, input map[
 			preludeIDs = append(preludeIDs, id)
 		}
 	}
-	isWebviewSubmit := t.webLoginWebviewSubmit != nil && t.webLoginCastleStage == webLoginCastleStageAuthMethod
+	isWebviewSubmit := t.webLoginWebviewSubmit != nil &&
+		(t.webLoginCastleStage == webLoginCastleStageAuthMethod || t.webLoginCastleStage == webLoginCastleStageLoginAcid)
 	if !isWebviewSubmit || len(preludeIDs) > 0 {
 		client.SetNextJetfuelPreludeDispatchIDs(preludeIDs)
 	}
@@ -1530,6 +1532,9 @@ func (t *TwitterLogin) submitWebCastleTokenInput(ctx context.Context, input map[
 			}
 		}
 		client.ReplaceCookies(cookies)
+		if t.webLoginCastleStage == webLoginCastleStageLoginAcid {
+			return t.finishWebviewLoginAcidSubmit(ctx, input)
+		}
 		return t.finishWebviewAuthMethodSubmit(ctx, input)
 	}
 	return t.continueWebCastleLogin(ctx)
@@ -1553,6 +1558,18 @@ func (t *TwitterLogin) finishWebviewAuthMethodSubmit(ctx context.Context, input 
 	if err != nil {
 		logWebCastleFailure(ctx, webLoginCastleStageAuthMethod, err)
 		return handleWebLoginAuthMethodError(t.webLoginMethods, err)
+	}
+	return t.handleWebLoginResult(ctx, result)
+}
+
+func (t *TwitterLogin) finishWebviewLoginAcidSubmit(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
+	t.webLoginWebviewSubmit = nil
+	t.webLoginCastleStage = ""
+	body, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(input[loginFieldWebviewSubmitBody]))
+	result, err := t.webLogin.SubmitWebviewLoginAcidResponse(ctx, strings.TrimSpace(input[loginFieldWebviewSubmitStatus]), body)
+	if err != nil {
+		logWebCastleFailure(ctx, webLoginCastleStageLoginAcid, err)
+		return t.switchToCookieLogin(msgErrUseXSignInPageForStep.Message()), nil
 	}
 	return t.handleWebLoginResult(ctx, result)
 }
@@ -1840,6 +1857,14 @@ func (t *TwitterLogin) handleWebLoginResult(ctx context.Context, result *twitter
 			Str("subtask_id", result.CurrentSubtaskID).
 			Str("status", string(result.Status)).
 			Msg("X returned unsupported login subtask")
+		if result.CurrentSubtaskID == twittermeow.WebLoginSubtaskJetfuelLoginAcidGate {
+			if submit := t.webLogin.PrepareWebviewLoginAcidSubmit(); submit != nil {
+				t.webLoginCastleStage = webLoginCastleStageLoginAcid
+				t.webLoginWebviewSubmit = submit
+				return t.makeWebLoginCastleTokenStep(l10n.Message{}), nil
+			}
+			return t.switchToCookieLogin(msgErrUseXSignInPageForStep.Message()), nil
+		}
 		if result.CurrentSubtaskID == twittermeow.WebLoginSubtaskJetfuelUnsupportedResponse && t.ssoProvider == "" {
 			return t.switchToCookieLogin(msgErrUseXSignInPageForStep.Message()), nil
 		}
