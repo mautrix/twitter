@@ -1840,7 +1840,7 @@ func (t *TwitterLogin) handleWebLoginResult(ctx context.Context, result *twitter
 			Str("subtask_id", result.CurrentSubtaskID).
 			Str("status", string(result.Status)).
 			Msg("X returned unsupported login subtask")
-		if result.CurrentSubtaskID == "JetfuelUnsupportedResponse" && t.ssoProvider == "" {
+		if result.CurrentSubtaskID == twittermeow.WebLoginSubtaskJetfuelUnsupportedResponse && t.ssoProvider == "" {
 			return t.switchToCookieLogin(msgErrUseXSignInPageForStep.Message()), nil
 		}
 		return t.restartStep(webLoginUnsupportedInstructions(result)), nil

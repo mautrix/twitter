@@ -29,6 +29,8 @@ const (
 
 	jetfuelHeaderVersion = "JP-5"
 	jetfuelHeaderTheme   = "dark"
+
+	WebLoginSubtaskJetfuelUnsupportedResponse = "JetfuelUnsupportedResponse"
 )
 
 var (
@@ -446,9 +448,9 @@ func (wls *WebLoginSession) handleUnsupportedJetfuelResponse(
 	}
 	return &WebLoginResult{
 		Status:           WebLoginStatusUnsupported,
-		CurrentSubtaskID: "JetfuelUnsupportedResponse",
+		CurrentSubtaskID: WebLoginSubtaskJetfuelUnsupportedResponse,
 		Challenge: &WebLoginChallenge{
-			SubtaskID:   "JetfuelUnsupportedResponse",
+			SubtaskID:   WebLoginSubtaskJetfuelUnsupportedResponse,
 			Description: "X returned a login step this bridge does not support yet. Please try again.",
 		},
 	}, nil
