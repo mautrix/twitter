@@ -221,11 +221,16 @@ func (xc *xchatWebsocketClient) start(ctx context.Context) error {
 				log.Debug().Msg("XChat websocket stopped (context cancelled)")
 				return
 			}
+			// A successful handshake followed by an immediate close is not a
+			// healthy connection. Only reset backoff after a stable live period.
+			stable := readyThisAttempt && time.Since(connectedAt) >= stableConnectionDuration
 			if errors.Is(err, ErrCouldNotAuthenticate) {
 				// A connection-level code 32 is often an expired XChat token.
 				// Refresh once and let the token fetch decide whether it is permanent.
 				log.Warn().Err(err).Msg("XChat connection authentication failed, refreshing token")
-				xc.client.emitXChatState(sessionGen, XChatSocketDisconnected, err)
+				if !stable {
+					xc.client.emitXChatState(sessionGen, XChatSocketDisconnected, err)
+				}
 				forceRefresh = true
 				token = ""
 			} else if IsAuthError(err) {
@@ -235,20 +240,11 @@ func (xc *xchatWebsocketClient) start(ctx context.Context) error {
 				case startupContinue <- struct{}{}:
 				default:
 				}
-			} else {
+			} else if !stable {
 				xc.client.emitXChatState(sessionGen, XChatSocketDisconnected, err)
 			}
 
-			// A successful handshake followed by an immediate close is not a
-			// healthy connection. Only reset backoff after a stable live period.
-			waitDelay, nextDelay := xchatReconnectBackoff(
-				reconnectDelay,
-				initialRetryDelay,
-				maximumRetryDelay,
-				readyThisAttempt,
-				connectedAt,
-				time.Now(),
-			)
+			waitDelay, nextDelay := xchatReconnectBackoff(reconnectDelay, initialRetryDelay, maximumRetryDelay, stable)
 			log.Warn().Err(err).Dur("retry_in", waitDelay).Msg("XChat websocket disconnected, will reconnect")
 
 			if !waitForXChatReconnect(ctx, waitDelay) {
@@ -341,12 +337,8 @@ func nextXChatReconnectDelay(current, maximum time.Duration) time.Duration {
 	return min(time.Duration(float64(current)*reconnectBackoffMultiplier), maximum)
 }
 
-func xchatReconnectBackoff(
-	current, initial, maximum time.Duration,
-	connected bool,
-	connectedAt, disconnectedAt time.Time,
-) (wait, next time.Duration) {
-	if connected && !connectedAt.IsZero() && disconnectedAt.Sub(connectedAt) >= stableConnectionDuration {
+func xchatReconnectBackoff(current, initial, maximum time.Duration, stable bool) (wait, next time.Duration) {
+	if stable {
 		return initial, initial
 	}
 	return current, nextXChatReconnectDelay(current, maximum)

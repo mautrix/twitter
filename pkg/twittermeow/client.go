@@ -126,7 +126,7 @@ func NewClient(cookies *cookies.Cookies, store crypto.KeyStore, logger zerolog.L
 	defaultTransport.SetProxy(cli.proxyFunc)
 	wsTransport := http.DefaultTransport.(*http.Transport).Clone()
 	wsTransport.Proxy = cli.proxyFunc
-	cli.websocketHTTP = &http.Client{Transport: wsTransport}
+	cli.websocketHTTP = &http.Client{Transport: wsTransport, Timeout: defaultHTTPTimeout}
 
 	cli.polling = cli.newPollingClient()
 	cli.stream = cli.newStreamClient()
