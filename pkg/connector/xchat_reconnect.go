@@ -30,11 +30,13 @@ type xchatInboxCatchupState struct {
 }
 
 type xchatInboxCatchupResult struct {
-	MaxSequenceID      string
-	MessagePullVersion *int
-	Pages              int
-	Items              int
-	CheckpointBlocked  bool
+	MaxSequenceID             string
+	MessagePullVersion        *int
+	PendingMaxSequenceID      string
+	PendingMessagePullVersion *int
+	Pages                     int
+	Items                     int
+	CheckpointBlocked         bool
 }
 
 type xchatInboxPageProcessResult struct {
@@ -109,6 +111,8 @@ func runXChatInboxCatchup(
 		if page.MessagePullVersion != nil {
 			pendingMessagePullVersion = cloneXChatInt(page.MessagePullVersion)
 		}
+		result.PendingMaxSequenceID = pendingMaxSequenceID
+		result.PendingMessagePullVersion = cloneXChatInt(pendingMessagePullVersion)
 		result.Pages++
 		result.Items += len(page.Items) + len(page.EncodedMessageEvents)
 		result.CheckpointBlocked = processed.CheckpointBlocked
@@ -289,8 +293,9 @@ func (tc *TwitterClient) processXChatInboxPage(
 						Str("conversation_id", conversationID).
 						Msg("Failed to repair XChat inbox conversation gap; continuing with latest events")
 					processor.MarkConversationGapUnresolved(conversationID)
-					var rateLimitErr twittermeow.RateLimitError
-					if errors.As(gapErr, &rateLimitErr) {
+					if errors.Is(gapErr, twittermeow.ErrRatelimitExceeded) {
+						var rateLimitErr twittermeow.RateLimitError
+						errors.As(gapErr, &rateLimitErr)
 						tc.xchatRateLimitedGaps.Store(conversationID, rateLimitErr.Reset)
 					}
 				} else {
@@ -356,7 +361,10 @@ func (tc *TwitterClient) retryRateLimitedXChatGapRepairs(
 	if len(conversationIDs) == 0 {
 		return
 	}
-	wait := time.Until(reset)
+	wait := maxXChatGapRepairRateLimitWait
+	if !reset.IsZero() {
+		wait = time.Until(reset)
+	}
 	if wait > maxXChatGapRepairRateLimitWait {
 		log.Warn().
 			Int("conversations", len(conversationIDs)).
@@ -421,11 +429,16 @@ func (tc *TwitterClient) repairRateLimitedXChatGaps(
 	if checkpointBlocked {
 		return
 	}
-	if err := tc.saveXChatInboxCheckpoint(ctx, nil, result.MaxSequenceID, result.MessagePullVersion); err != nil {
+	maxSequenceID := maxXChatSequenceID(result.MaxSequenceID, result.PendingMaxSequenceID)
+	messagePullVersion := result.MessagePullVersion
+	if result.PendingMessagePullVersion != nil {
+		messagePullVersion = result.PendingMessagePullVersion
+	}
+	if err := tc.saveXChatInboxCheckpoint(ctx, nil, maxSequenceID, messagePullVersion); err != nil {
 		return
 	}
-	setMaxSequenceID(result.MaxSequenceID)
-	setMessagePullVersion(result.MessagePullVersion)
+	setMaxSequenceID(maxSequenceID)
+	setMessagePullVersion(messagePullVersion)
 }
 
 func xchatItemGapMaxSequenceID(item *response.XChatInboxItem) string {
