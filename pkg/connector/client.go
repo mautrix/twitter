@@ -222,20 +222,6 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	}
 	meta := tc.userLogin.Metadata.(*UserLoginMetadata)
 
-	// Migration detection: user has valid cookies but is missing encryption keys.
-	// This happens when upgrading from the main branch (non-encrypted) to xchat/juicebox branch.
-	if meta.Cookies != "" && meta.SecretKey == "" && meta.SigningKey == "" {
-		log.Info().
-			Str("user_id", ParseUserLoginID(tc.userLogin.ID)).
-			Msg("Migration detected: user has cookies but missing encryption keys, triggering passcode-only reauth")
-		tc.userLogin.BridgeState.Send(status.BridgeState{
-			StateEvent: status.StateBadCredentials,
-			Error:      "twitter-migration-reauth",
-			Message:    "Please re-authenticate to enable X Chat. You only need to enter your passcode.",
-		})
-		return
-	}
-
 	// If pending encrypted sync after migration, force full resync. Once a
 	// resumable inbox cursor exists, keep it so reconnects can continue where
 	// the previous import stopped.
@@ -325,6 +311,20 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 			}
 			retryDelay = min(retryDelay*2, time.Minute)
 		}
+	}
+
+	// Migration detection: user has valid cookies but is missing encryption keys.
+	// This happens when upgrading from the main branch (non-encrypted) to xchat/juicebox branch.
+	if meta.Cookies != "" && meta.SecretKey == "" && meta.SigningKey == "" {
+		log.Info().
+			Str("user_id", ParseUserLoginID(tc.userLogin.ID)).
+			Msg("Migration detected: user has cookies but missing encryption keys, triggering passcode-only reauth")
+		tc.userLogin.BridgeState.Send(status.BridgeState{
+			StateEvent: status.StateBadCredentials,
+			Error:      "twitter-migration-reauth",
+			Message:    "Please re-authenticate to enable X Chat. You only need to enter your passcode.",
+		})
+		return
 	}
 
 	// Full XChat inbox sync (migration / fresh login) can take a while. Mark as connected once we
