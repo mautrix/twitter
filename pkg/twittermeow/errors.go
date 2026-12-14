@@ -37,6 +37,7 @@ var (
 	ErrConversationDoesntExist  error = TwitterError{Code: 279}
 	ErrAccountTemporarilyLocked error = TwitterError{Code: 326}
 	ErrCSRFMismatch             error = TwitterError{Code: 353}
+	ErrStreamSessionNotFound    error = TwitterError{Code: 392}
 )
 
 var ErrCloudflareRateLimited error = cloudflareRateLimitError{}

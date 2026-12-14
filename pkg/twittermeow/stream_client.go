@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -44,7 +45,9 @@ func (c *Client) newStreamClient() *StreamClient {
 
 func (sc *StreamClient) startOrUpdateEventStream(conversationID string) {
 	ctx := sc.client.Logger.With().Str("action", "event stream").Logger().WithContext(context.TODO())
-	if sc.conversationID == "" {
+	if conversationID == "" {
+		sc.stopStream()
+	} else if sc.conversationID == "" {
 		sc.conversationID = conversationID
 		go sc.start(ctx)
 	} else {
@@ -65,7 +68,10 @@ func (sc *StreamClient) start(ctx context.Context) {
 	}
 	sc.streamStopped.Clear()
 	defer func() {
-		if sc.stop.Load() == &cancel {
+		cancel()
+		if sc.stop.CompareAndSwap(&cancel, nil) {
+			sc.conversationID = ""
+			sc.sessionID = ""
 			sc.streamStopped.Set()
 		}
 	}()
@@ -80,7 +86,7 @@ func (sc *StreamClient) start(ctx context.Context) {
 	}
 	eventsURL.RawQuery = q.Encode()
 
-	req, err := http.NewRequest(http.MethodGet, eventsURL.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, eventsURL.String(), nil)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err)
 		return
@@ -96,7 +102,9 @@ func (sc *StreamClient) start(ctx context.Context) {
 	}
 	req.Header = sc.client.buildHeaders(headerOpts)
 
-	resp, err := sc.client.HTTP.Do(req)
+	streamHTTP := *sc.client.HTTP
+	streamHTTP.Timeout = 0
+	resp, err := streamHTTP.Do(req)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("failed to connect to event stream")
 		return
@@ -107,6 +115,7 @@ func (sc *StreamClient) start(ctx context.Context) {
 		zerolog.Ctx(ctx).Debug().Int("code", resp.StatusCode).Str("status", resp.Status).Msg("failed to connect to event stream")
 		return
 	}
+	heartbeatStarted := false
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -137,10 +146,10 @@ func (sc *StreamClient) start(ctx context.Context) {
 				sc.heartbeatInterval = time.Duration(config.HeartbeatMillis) * time.Millisecond
 			}
 			if config.SessionID != "" {
-				noHeartbeat := sc.sessionID == ""
 				sc.sessionID = config.SessionID
-				if noHeartbeat {
-					go sc.startHeartbeat(ctx)
+				if !heartbeatStarted {
+					heartbeatStarted = true
+					go sc.startHeartbeat(ctx, cancel)
 				}
 			}
 		} else {
@@ -153,25 +162,27 @@ func getSubscriptionTopic(conversationID string) string {
 	return "/dm_update/" + conversationID + ",/dm_typing/" + conversationID
 }
 
-func (sc *StreamClient) startHeartbeat(ctx context.Context) {
+func (sc *StreamClient) startHeartbeat(ctx context.Context, stopStream context.CancelFunc) {
 	tick := time.NewTicker(sc.heartbeatInterval)
 	defer tick.Stop()
 
-	sc.heartbeat(ctx)
 	for {
+		if err := sc.heartbeat(ctx); errors.Is(err, ErrStreamSessionNotFound) {
+			zerolog.Ctx(ctx).Debug().Msg("Event stream session expired, stopping stream")
+			stopStream()
+			return
+		}
 		select {
 		case <-tick.C:
-			sc.heartbeat(ctx)
 		case <-sc.shortCircuit:
 			tick.Reset(sc.heartbeatInterval)
-			sc.heartbeat(ctx)
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-func (sc *StreamClient) heartbeat(ctx context.Context) {
+func (sc *StreamClient) heartbeat(ctx context.Context) error {
 	payload := &payload.UpdateSubscriptionsPayload{
 		SubTopics:   getSubscriptionTopic(sc.conversationID),
 		UnsubTopics: getSubscriptionTopic(sc.oldConversationID),
@@ -182,7 +193,7 @@ func (sc *StreamClient) heartbeat(ctx context.Context) {
 	encodedPayload, err := payload.Encode()
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err)
-		return
+		return err
 	}
 
 	_, _, err = sc.client.makeAPIRequest(ctx, apiRequestOpts{
@@ -198,6 +209,7 @@ func (sc *StreamClient) heartbeat(ctx context.Context) {
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err)
 	}
+	return err
 }
 
 func (sc *StreamClient) stopStream() {
