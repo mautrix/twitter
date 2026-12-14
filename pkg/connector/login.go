@@ -1870,8 +1870,18 @@ func (t *TwitterLogin) handleWebLoginResult(ctx context.Context, result *twitter
 			Str("subtask_id", result.CurrentSubtaskID).
 			Str("status", string(result.Status)).
 			Msg("X returned unsupported login subtask")
+		if result.CurrentSubtaskID == twittermeow.WebLoginSubtaskJetfuelUnsupportedResponse && t.ssoProvider == "" {
+			return t.switchToCookieLogin(msgErrUseXSignInPageForStep.Message()), nil
+		}
 		return t.restartStep(webLoginUnsupportedInstructions(result)), nil
 	}
+}
+
+func (t *TwitterLogin) switchToCookieLogin(errorLine l10n.Message) *bridgev2.LoginStep {
+	t.resetWebLoginState()
+	t.useCookieLogin = true
+	t.browserHeaders = twittermeow.BrowserHeaders{}
+	return makeCookiesStep(errorLine)
 }
 
 func webLoginUnsupportedInstructions(result *twittermeow.WebLoginResult) l10n.Message {
@@ -1889,10 +1899,7 @@ func (t *TwitterLogin) handleWebLoginCredentialsError(err error) (*bridgev2.Logi
 	if errors.As(err, &webErr) && webErr.Code == 399 {
 		log := t.log()
 		log.Warn().Err(err).Msg("X refused the password login, switching to cookie login")
-		t.resetWebLoginState()
-		t.useCookieLogin = true
-		t.browserHeaders = twittermeow.BrowserHeaders{}
-		return makeCookiesStep(msgErrUseXSignInPage.Message()), nil
+		return t.switchToCookieLogin(msgErrUseXSignInPage.Message()), nil
 	}
 	if isWebLoginCredentialsInputError(err) {
 		return makeCredentialsStep(webLoginErrorInstructions(err)), nil
