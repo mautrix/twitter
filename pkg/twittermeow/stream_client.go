@@ -49,7 +49,12 @@ func (sc *StreamClient) startOrUpdateEventStream(conversationID string) {
 		sc.stopStream()
 	} else if sc.conversationID == "" {
 		sc.conversationID = conversationID
-		go sc.start(ctx)
+		ctx, cancel := context.WithCancel(ctx)
+		if oldCancel := sc.stop.Swap(&cancel); oldCancel != nil {
+			(*oldCancel)()
+		}
+		sc.streamStopped.Clear()
+		go sc.start(ctx, &cancel)
 	} else {
 		sc.oldConversationID = sc.conversationID
 		sc.conversationID = conversationID
@@ -61,15 +66,11 @@ func (sc *StreamClient) startOrUpdateEventStream(conversationID string) {
 	}
 }
 
-func (sc *StreamClient) start(ctx context.Context) {
-	ctx, cancel := context.WithCancel(ctx)
-	if oldCancel := sc.stop.Swap(&cancel); oldCancel != nil {
-		(*oldCancel)()
-	}
-	sc.streamStopped.Clear()
+func (sc *StreamClient) start(ctx context.Context, cancelPtr *context.CancelFunc) {
+	cancel := *cancelPtr
 	defer func() {
 		cancel()
-		if sc.stop.CompareAndSwap(&cancel, nil) {
+		if sc.stop.CompareAndSwap(cancelPtr, nil) {
 			sc.conversationID = ""
 			sc.sessionID = ""
 			sc.streamStopped.Set()
