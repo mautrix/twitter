@@ -67,7 +67,6 @@ type TwitterClient struct {
 	xchatInboxSyncLock      sync.Mutex
 	xchatGapCatchupStates   sync.Map
 	xchatUncheckedInboxGaps sync.Map
-	xchatRateLimitedGaps    sync.Map
 	xchatFailuresLoaded     bool
 
 	runtimeMu      sync.Mutex
@@ -404,7 +403,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 				return resp.Data.GetInboxPage, nil
 			},
 			ProcessPage: func(ctx context.Context, page response.XChatInboxPage) (xchatInboxPageProcessResult, error) {
-				pageMissing, err := tc.processXChatInboxPage(ctx, page, &totalItems, repairTruncatedItems)
+				pageMissing, err := tc.processXChatInboxPage(ctx, page, &totalItems, repairTruncatedItems, nil)
 				for _, userID := range pageMissing {
 					missingUserIDs[userID] = struct{}{}
 				}

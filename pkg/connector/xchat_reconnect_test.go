@@ -247,7 +247,7 @@ func TestProcessXChatInboxPageRejectsMissingConversationID(t *testing.T) {
 	client := &TwitterClient{}
 	_, err := client.processXChatInboxPage(context.Background(), response.XChatInboxPage{
 		Items: []response.XChatInboxItem{{}},
-	}, nil, false)
+	}, nil, false, nil)
 	if err == nil || !strings.Contains(err.Error(), "no conversation ID") {
 		t.Fatalf("processXChatInboxPage() error = %v, want missing conversation ID error", err)
 	}
