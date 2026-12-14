@@ -80,17 +80,17 @@ func (sc *StreamClient) startLocked(retryDelay time.Duration) {
 
 func (sc *StreamClient) start(ctx context.Context, cancelPtr *context.CancelFunc, shortCircuit <-chan struct{}, retryDelay time.Duration) {
 	cancel := *cancelPtr
-	startedAt := time.Now()
+	heartbeatStarted := false
 	defer func() {
+		if heartbeatStarted && ctx.Err() == nil {
+			retryDelay = 0
+		}
 		cancel()
 		sc.lock.Lock()
 		defer sc.lock.Unlock()
 		if sc.stop != cancelPtr {
 			return
 		} else if sc.conversationID != "" {
-			if time.Since(startedAt) > 5*time.Minute {
-				retryDelay = 0
-			}
 			retryDelay = min(max(retryDelay*2, 2*time.Second), 5*time.Minute)
 			zerolog.Ctx(ctx).Debug().Stringer("retry_in", retryDelay).Msg("Event stream ended while chat is open, restarting")
 			sc.startLocked(retryDelay)
@@ -103,7 +103,6 @@ func (sc *StreamClient) start(ctx context.Context, cancelPtr *context.CancelFunc
 	if retryDelay > 0 {
 		select {
 		case <-time.After(retryDelay):
-			startedAt = time.Now()
 		case <-ctx.Done():
 			return
 		}
@@ -150,7 +149,6 @@ func (sc *StreamClient) start(ctx context.Context, cancelPtr *context.CancelFunc
 		zerolog.Ctx(ctx).Debug().Int("code", resp.StatusCode).Str("status", resp.Status).Msg("failed to connect to event stream")
 		return
 	}
-	heartbeatStarted := false
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
