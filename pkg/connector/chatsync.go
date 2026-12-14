@@ -696,6 +696,20 @@ func (tc *TwitterClient) syncInitialRESTInbox(ctx context.Context) (*response.Tw
 	return inbox, trustedDMCount, nil
 }
 
+func (tc *TwitterClient) resetPollingCursor(ctx context.Context, gen uint64) {
+	inbox, _, err := tc.syncInitialRESTInbox(ctx)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch REST inbox state after polling error")
+		return
+	} else if inbox == nil || inbox.Cursor == "" || ctx.Err() != nil || !tc.isRuntimeGen(gen) {
+		return
+	}
+	tc.client.GetSession().PollingCursor = inbox.Cursor
+	tc.pollingCursorResetGen.Store(gen)
+	tc.HandleCursorChange(ctx)
+	zerolog.Ctx(ctx).Info().Msg("Reset polling cursor from REST inbox state after polling error")
+}
+
 func (tc *TwitterClient) syncOlderTrustedRESTChannels(ctx context.Context, initial *response.TwitterInboxData, syncedDMs int) {
 	limit := tc.connector.Config.ConversationSyncLimit
 	if initial == nil || (limit > 0 && syncedDMs >= limit) {

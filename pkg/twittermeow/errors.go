@@ -31,6 +31,7 @@ var (
 	ErrCouldNotAuthenticate     error = TwitterError{Code: 32}
 	ErrClientNotPermitted       error = TwitterError{Code: 61}
 	ErrRatelimitExceeded        error = TwitterError{Code: 88, Message: "Rate limit exceeded"}
+	ErrOverCapacity             error = TwitterError{Code: 130}
 	ErrUserSuspended            error = TwitterError{Code: 63}
 	ErrAccountSuspended         error = TwitterError{Code: 63}
 	ErrNotActive                error = TwitterError{Code: 141}
