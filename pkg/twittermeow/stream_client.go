@@ -48,11 +48,11 @@ func (sc *StreamClient) startOrUpdateEventStream(conversationID string) {
 	if conversationID == "" {
 		sc.stopStream()
 	} else if sc.conversationID == "" {
-		sc.conversationID = conversationID
 		ctx, cancel := context.WithCancel(ctx)
 		if oldCancel := sc.stop.Swap(&cancel); oldCancel != nil {
 			(*oldCancel)()
 		}
+		sc.conversationID = conversationID
 		sc.streamStopped.Clear()
 		go sc.start(ctx, &cancel)
 	} else {
