@@ -513,10 +513,24 @@ func makeAvatar(cli *twittermeow.Client, avatarURL string) *bridgev2.Avatar {
 				return nil, err
 			}
 			defer resp.Body.Close()
-			return io.ReadAll(resp.Body)
+			return readAvatar(resp.Body)
 		},
 		Remove: avatarURL == "",
 	}
+}
+
+const maxAvatarSize = 10 * 1024 * 1024
+
+var errAvatarTooLarge = errors.New("avatar is larger than 10 MiB")
+
+func readAvatar(body io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxAvatarSize+1))
+	if err != nil {
+		return nil, err
+	} else if len(data) > maxAvatarSize {
+		return nil, errAvatarTooLarge
+	}
+	return data, nil
 }
 
 // getTrustedChatInfo returns a ChatInfo with MessageRequest: false for a conversation that became trusted.
@@ -614,7 +628,7 @@ func (tc *TwitterClient) makeGroupAvatar(conversationID, avatarURL, keyVersion s
 					return nil, err
 				}
 				defer resp.Body.Close()
-				return io.ReadAll(resp.Body)
+				return readAvatar(resp.Body)
 			}
 
 			resp, err := tc.client.FetchRaw(ctx, avatarURL)
@@ -635,11 +649,11 @@ func (tc *TwitterClient) makeGroupAvatar(conversationID, avatarURL, keyVersion s
 			}
 			if convKey == nil || len(convKey.Key) == 0 {
 				log.Warn().Msg("No conversation key available for group avatar; returning raw bytes")
-				return io.ReadAll(resp.Body)
+				return readAvatar(resp.Body)
 			}
 
 			var buf bytes.Buffer
-			_, err = crypto.SecretstreamDecrypt(resp.Body, convKey.Key, &buf)
+			_, err = crypto.SecretstreamDecrypt(io.LimitReader(resp.Body, maxAvatarSize), convKey.Key, &buf)
 			if err != nil {
 				log.Warn().Err(err).
 					Str("key_version", convKey.KeyVersion).
