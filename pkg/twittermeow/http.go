@@ -261,7 +261,7 @@ func (c *Client) makeRequestDirect(ctx context.Context, params MakeRequestParams
 	}
 	c.Logger.Trace().
 		Int("status_code", response.StatusCode).
-		Str("response_body", string(responseBody)).
+		Int("response_length", len(responseBody)).
 		Msg("Raw HTTP response")
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		return response, responseBody, fmt.Errorf("HTTP %d: %w", response.StatusCode, ErrRedirectAttempted)
