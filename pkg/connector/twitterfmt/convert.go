@@ -49,6 +49,9 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 			if end < start {
 				end = start
 			}
+			if start < cursor {
+				continue
+			}
 			if url.ExpandedURL == "" {
 				end = urlTokenEnd(charArr, start, end)
 			}
@@ -98,6 +101,9 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 			end, endClamped := clamp(end)
 			if end < start {
 				end = start
+			}
+			if start < cursor {
+				continue
 			}
 			if startClamped || endClamped {
 				zerolog.Ctx(ctx).Debug().
