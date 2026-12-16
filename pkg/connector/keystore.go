@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -114,8 +115,9 @@ func (ks *userLoginKeyStore) PutConversationKey(ctx context.Context, key *crypto
 	}
 
 	firstKey := len(meta.ConversationKeys) == 0
-	if meta.ConversationKeys == nil {
-		meta.ConversationKeys = make(map[string]*ConversationKeyData)
+	conversationKeys := maps.Clone(meta.ConversationKeys)
+	if conversationKeys == nil {
+		conversationKeys = make(map[string]*ConversationKeyData)
 	}
 
 	log.Info().
@@ -125,12 +127,13 @@ func (ks *userLoginKeyStore) PutConversationKey(ctx context.Context, key *crypto
 		Int("total_keys_before", len(meta.ConversationKeys)).
 		Msg("Storing conversation key in portal metadata")
 
-	meta.ConversationKeys[key.KeyVersion] = &ConversationKeyData{
+	conversationKeys[key.KeyVersion] = &ConversationKeyData{
 		KeyVersion: key.KeyVersion,
 		Key:        key.Key,
 		CreatedAt:  key.CreatedAt,
 		ExpiresAt:  key.ExpiresAt,
 	}
+	meta.ConversationKeys = conversationKeys
 
 	err = portal.Save(ctx)
 	if err != nil {
@@ -163,10 +166,12 @@ func (ks *userLoginKeyStore) PutConversationKeyNotForUs(ctx context.Context, con
 	if signingKeyVersion, ok := meta.ConversationKeysNotForUs[keyVersion]; ok && signingKeyVersion == ks.meta.SigningKeyVersion {
 		return nil
 	}
-	if meta.ConversationKeysNotForUs == nil {
-		meta.ConversationKeysNotForUs = make(map[string]string)
+	notForUs := maps.Clone(meta.ConversationKeysNotForUs)
+	if notForUs == nil {
+		notForUs = make(map[string]string)
 	}
-	meta.ConversationKeysNotForUs[keyVersion] = ks.meta.SigningKeyVersion
+	notForUs[keyVersion] = ks.meta.SigningKeyVersion
+	meta.ConversationKeysNotForUs = notForUs
 	return portal.Save(ctx)
 }
 
@@ -180,7 +185,9 @@ func (ks *userLoginKeyStore) DeleteConversationKey(ctx context.Context, conversa
 	}
 
 	if meta.ConversationKeys != nil {
-		delete(meta.ConversationKeys, keyVersion)
+		conversationKeys := maps.Clone(meta.ConversationKeys)
+		delete(conversationKeys, keyVersion)
+		meta.ConversationKeys = conversationKeys
 	}
 	return portal.Save(ctx)
 }
