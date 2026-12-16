@@ -92,6 +92,9 @@ func (c *Client) MakeRequestFull(ctx context.Context, params MakeRequestParams) 
 				Dur("duration", dur).
 				Msg("Request successful")
 			return resp, respDat, nil
+		} else if errors.Is(err, ErrRequestCreateFailed) {
+			log.Err(err).Msg("Failed to create request")
+			return nil, nil, err
 		} else if IsClientHTTPError(err) {
 			// The request never left the user's device, so retrying it server-side is
 			// pointless (and would ask the client to run the same request again).
@@ -139,7 +142,11 @@ func (c *Client) MakeRequestFull(ctx context.Context, params MakeRequestParams) 
 			Dur("duration", dur).
 			Str("response_body", string(respDat)).
 			Msg("Request failed, retrying")
-		time.Sleep(time.Duration(attempts) * 3 * time.Second)
+		select {
+		case <-time.After(time.Duration(attempts) * 3 * time.Second):
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
 	}
 }
 
