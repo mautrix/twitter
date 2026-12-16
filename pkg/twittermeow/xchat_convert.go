@@ -473,6 +473,7 @@ func convertXChatMessageDelete(evt *payload.MessageEvent, del *payload.MessageDe
 		Time:           ptr.Val(evt.CreatedAtMsec),
 		ConversationID: ptr.Val(evt.ConversationId),
 		Messages:       messages,
+		OnlyForMe:      payload.DeleteMessageAction(ptr.Val(del.DeleteMessageAction)) == payload.DeleteMessageActionDeleteForSelf,
 	}
 }
 
