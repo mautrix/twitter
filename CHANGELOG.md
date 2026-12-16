@@ -1,3 +1,7 @@
+# v26.12
+
+No changelog
+
 # v26.09
 
 * Bumped minimum Go version to 1.26.
