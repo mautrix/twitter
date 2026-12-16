@@ -388,6 +388,9 @@ func readValue(ctx context.Context, proto thrift.TProtocol, v reflect.Value, goT
 		if sliceType.Kind() != reflect.Slice {
 			return fmt.Errorf("expected slice type, got %s", sliceType.Kind())
 		}
+		if !thriftTypeMatches(sliceType.Elem(), elemType) {
+			return fmt.Errorf("unexpected list element type %d for %s", elemType, sliceType)
+		}
 		slice := reflect.MakeSlice(sliceType, size, size)
 		for i := 0; i < size; i++ {
 			if err := readValue(ctx, proto, slice.Index(i), sliceType.Elem(), elemType); err != nil {
