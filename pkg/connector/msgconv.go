@@ -892,14 +892,16 @@ func (tc *TwitterClient) tryHandleXChatMedia(
 			return false, nil
 		}
 		userID := directMediaUserID(portal, tc.userLogin.ID)
-		encMediaID := MakeEncryptedMediaID(EncryptedMediaInfo{
+		encMediaID, err := MakeEncryptedMediaID(EncryptedMediaInfo{
 			UserID:         userID,
 			ConversationID: conversationID,
 			MediaHashKey:   attachmentInfo.MediaHashKey,
 			KeyVersion:     msg.ConversationKeyVersion,
 			KeyInfo:        keyInfo,
 		})
-		var err error
+		if err != nil {
+			return true, err
+		}
 		content.URL, err = tc.connector.br.Matrix.GenerateContentURI(ctx, encMediaID)
 		if err == nil {
 			addFileExtension(&content.Body, content.Info.MimeType)
@@ -952,8 +954,11 @@ func (tc *TwitterClient) handleLegacyMedia(
 
 	if tc.connector.directMedia {
 		userID := directMediaUserID(portal, tc.userLogin.ID)
-		var err error
-		content.URL, err = tc.connector.br.Matrix.GenerateContentURI(ctx, MakeMediaID(userID, attachmentURL))
+		mediaID, err := MakeMediaID(userID, attachmentURL)
+		if err != nil {
+			return err
+		}
+		content.URL, err = tc.connector.br.Matrix.GenerateContentURI(ctx, mediaID)
 		addFileExtension(&content.Body, content.Info.MimeType)
 		return err
 	}
