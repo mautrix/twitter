@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exmime"
@@ -803,6 +804,8 @@ func directMediaUserID(portal *bridgev2.Portal, loginID networkid.UserLoginID) n
 	return loginID
 }
 
+const voiceConvertTimeout = 2 * time.Minute
+
 func (tc *TwitterClient) uploadMediaReader(
 	ctx context.Context,
 	portal *bridgev2.Portal,
@@ -819,7 +822,9 @@ func (tc *TwitterClient) uploadMediaReader(
 			return nil, err
 		}
 		if audioOnly && ffmpeg.Supported() {
-			outFile, err := ffmpeg.ConvertPath(ctx, file.(*os.File).Name(), ".ogg", []string{}, []string{"-vn", "-c:a", "libopus"}, false)
+			convertCtx, cancel := context.WithTimeout(ctx, voiceConvertTimeout)
+			outFile, err := ffmpeg.ConvertPath(convertCtx, file.(*os.File).Name(), ".ogg", []string{}, []string{"-vn", "-c:a", "libopus"}, false)
+			cancel()
 			if err == nil {
 				info, err := os.Stat(outFile)
 				if err != nil {
