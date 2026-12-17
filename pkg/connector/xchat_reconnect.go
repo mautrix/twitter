@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,11 +31,13 @@ type xchatInboxCatchupState struct {
 }
 
 type xchatInboxCatchupResult struct {
-	MaxSequenceID      string
-	MessagePullVersion *int
-	Pages              int
-	Items              int
-	CheckpointBlocked  bool
+	MaxSequenceID             string
+	MessagePullVersion        *int
+	PendingMaxSequenceID      string
+	PendingMessagePullVersion *int
+	Pages                     int
+	Items                     int
+	CheckpointBlocked         bool
 }
 
 type xchatInboxPageProcessResult struct {
@@ -109,6 +112,8 @@ func runXChatInboxCatchup(
 		if page.MessagePullVersion != nil {
 			pendingMessagePullVersion = cloneXChatInt(page.MessagePullVersion)
 		}
+		result.PendingMaxSequenceID = pendingMaxSequenceID
+		result.PendingMessagePullVersion = cloneXChatInt(pendingMessagePullVersion)
 		result.Pages++
 		result.Items += len(page.Items) + len(page.EncodedMessageEvents)
 		result.CheckpointBlocked = processed.CheckpointBlocked
@@ -191,6 +196,7 @@ func (tc *TwitterClient) processXChatInboxPage(
 	page response.XChatInboxPage,
 	totalItems *atomic.Int32,
 	repairTruncatedItems bool,
+	onGapRateLimit func(conversationID string, reset time.Time),
 ) ([]string, error) {
 	if page.MessageEventsCursor != nil {
 		processor := tc.client.GetXChatProcessor()
@@ -289,6 +295,11 @@ func (tc *TwitterClient) processXChatInboxPage(
 						Str("conversation_id", conversationID).
 						Msg("Failed to repair XChat inbox conversation gap; continuing with latest events")
 					processor.MarkConversationGapUnresolved(conversationID)
+					if onGapRateLimit != nil && errors.Is(gapErr, twittermeow.ErrRatelimitExceeded) {
+						var rateLimitErr twittermeow.RateLimitError
+						errors.As(gapErr, &rateLimitErr)
+						onGapRateLimit(conversationID, rateLimitErr.Reset)
+					}
 				} else {
 					processor.MarkConversationCaughtUp(conversationID)
 					tc.xchatUncheckedInboxGaps.Delete(conversationID)
@@ -322,6 +333,77 @@ func (tc *TwitterClient) processXChatInboxPage(
 		})
 	}
 	return pageMissing, errors.Join(g.Wait(), processor.FailedEventPersistenceError())
+}
+
+const maxXChatGapRepairRateLimitWait = 2 * time.Minute
+
+func (tc *TwitterClient) retryRateLimitedXChatGaps(
+	ctx context.Context,
+	log zerolog.Logger,
+	gaps map[string]time.Time,
+	maxSequenceID string,
+	messagePullVersion *int,
+	onCheckpoint func(),
+) {
+	processor := tc.client.GetXChatProcessor()
+	var conversationIDs []string
+	var reset time.Time
+	for id, r := range gaps {
+		if !processor.ConversationGapUnresolved(id) {
+			continue
+		}
+		conversationIDs = append(conversationIDs, id)
+		if r.After(reset) {
+			reset = r
+		}
+	}
+	if len(conversationIDs) == 0 {
+		return
+	}
+	wait := maxXChatGapRepairRateLimitWait
+	if !reset.IsZero() {
+		wait = time.Until(reset)
+	}
+	if wait > maxXChatGapRepairRateLimitWait {
+		log.Warn().Int("conversations", len(conversationIDs)).Time("rate_limit_reset", reset).Msg("Skipping rate-limited XChat gap retry; wait exceeds cap")
+		return
+	}
+	go func() {
+		if !waitForXChatInboxRetry(ctx, wait) {
+			return
+		}
+		var repaired []string
+		for _, id := range conversationIDs {
+			if !processor.ConversationGapUnresolved(id) {
+				continue
+			}
+			if err := tc.catchupXChatConversationGap(ctx, id, "", ""); err != nil {
+				log.Warn().Err(err).Str("conversation_id", id).Msg("Failed to repair XChat gap after rate limit reset")
+				if errors.Is(err, twittermeow.ErrRatelimitExceeded) || ctx.Err() != nil {
+					break
+				}
+				continue
+			}
+			repaired = append(repaired, id)
+		}
+		tc.xchatInboxSyncLock.Lock()
+		defer tc.xchatInboxSyncLock.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		for _, id := range repaired {
+			processor.MarkConversationCaughtUp(id)
+			tc.xchatUncheckedInboxGaps.Delete(id)
+		}
+		checkpointBlocked := processor.SequenceCheckpointBlocked()
+		log.Info().Int("conversations", len(conversationIDs)).Int("repaired", len(repaired)).Bool("checkpoint_blocked", checkpointBlocked).Msg("Finished retrying rate-limited XChat gap repairs")
+		if checkpointBlocked {
+			return
+		}
+		if err := tc.saveXChatInboxCheckpoint(ctx, nil, maxSequenceID, messagePullVersion); err == nil {
+			onCheckpoint()
+		}
+	}()
 }
 
 func xchatItemGapMaxSequenceID(item *response.XChatInboxItem) string {
@@ -455,6 +537,15 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 		return page
 	}
 	var totalItems atomic.Int32
+	var rateLimitedMu sync.Mutex
+	rateLimitedGaps := map[string]time.Time{}
+	onGapRateLimit := func(conversationID string, reset time.Time) {
+		rateLimitedMu.Lock()
+		if prev, ok := rateLimitedGaps[conversationID]; !ok || reset.After(prev) {
+			rateLimitedGaps[conversationID] = reset
+		}
+		rateLimitedMu.Unlock()
+	}
 	ops := xchatInboxCatchupOps{
 		FetchInitial: func(ctx context.Context, variables *payload.GetInitialXChatPageQueryVariables) (response.XChatInboxPage, error) {
 			log.Info().Str("max_sequence_id", variables.MaxLocalSequenceId).Msg("Fetching XChat reconnect catch-up page")
@@ -476,7 +567,7 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 			return fetched(resp.Data.GetInboxPage), nil
 		},
 		ProcessPage: func(ctx context.Context, page response.XChatInboxPage) (xchatInboxPageProcessResult, error) {
-			_, err := tc.processXChatInboxPage(ctx, page, &totalItems, true)
+			_, err := tc.processXChatInboxPage(ctx, page, &totalItems, true, onGapRateLimit)
 			if err != nil {
 				rateLimited = false
 			}
@@ -539,6 +630,17 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 		Bool("checkpoint_blocked", result.CheckpointBlocked).
 		Bool("resumed", resume != nil).
 		Msg("XChat reconnect catch-up completed")
+	if len(rateLimitedGaps) > 0 {
+		retrySeq := maxXChatSequenceID(result.MaxSequenceID, result.PendingMaxSequenceID)
+		retryPullVer := result.MessagePullVersion
+		if result.PendingMessagePullVersion != nil {
+			retryPullVer = result.PendingMessagePullVersion
+		}
+		tc.retryRateLimitedXChatGaps(ctx, log, rateLimitedGaps, retrySeq, retryPullVer, func() {
+			setMaxSequenceID(retrySeq)
+			setMessagePullVersion(retryPullVer)
+		})
+	}
 	return nil, nil
 }
 
