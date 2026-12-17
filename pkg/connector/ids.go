@@ -151,11 +151,11 @@ type EncryptedMediaInfo struct {
 }
 
 // MakeMediaID creates a version 1 media ID for legacy (non-encrypted) media.
-func MakeMediaID(userID networkid.UserLoginID, URL string) networkid.MediaID {
+func MakeMediaID(userID networkid.UserLoginID, URL string) (networkid.MediaID, error) {
 	mediaID := []byte{1}
 	uID, err := strconv.ParseUint(string(userID), 10, 64)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("invalid user ID for media ID: %w", err)
 	}
 	mediaID = binary.AppendUvarint(mediaID, uID)
 
@@ -163,18 +163,18 @@ func MakeMediaID(userID networkid.UserLoginID, URL string) networkid.MediaID {
 	mediaID = binary.AppendUvarint(mediaID, uint64(len(bs)))
 	mediaID, err = binary.Append(mediaID, binary.BigEndian, bs)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
 
-	return mediaID
+	return mediaID, nil
 }
 
 // MakeEncryptedMediaID creates a version 2 media ID for encrypted XChat media.
-func MakeEncryptedMediaID(info EncryptedMediaInfo) networkid.MediaID {
+func MakeEncryptedMediaID(info EncryptedMediaInfo) (networkid.MediaID, error) {
 	mediaID := []byte{2}
 	uID, err := strconv.ParseUint(string(info.UserID), 10, 64)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("invalid user ID for media ID: %w", err)
 	}
 	mediaID = binary.AppendUvarint(mediaID, uID)
 
@@ -199,7 +199,7 @@ func MakeEncryptedMediaID(info EncryptedMediaInfo) networkid.MediaID {
 		mediaID = appendAttachmentIDField(mediaID, info.KeyInfo.MessageID, info.KeyInfo.AttachmentID)
 	}
 
-	return mediaID
+	return mediaID, nil
 }
 
 // ParseMediaID parses a media ID and returns either *MediaInfo (v1) or *EncryptedMediaInfo (v2).

@@ -482,7 +482,7 @@ func (c *Client) DownloadXChatMedia(
 		return 0, fmt.Errorf("derive attachment key: %w", err)
 	}
 
-	downloadURL := endpoints.TON_UPLOAD_BASE_URL + "/i/ton/data/xchat_media/" + conversationID + "/" + mediaHashKey
+	downloadURL := endpoints.TON_UPLOAD_BASE_URL + "/i/ton/data/xchat_media/" + url.PathEscape(conversationID) + "/" + url.PathEscape(mediaHashKey)
 
 	c.Logger.Info().
 		Str("download_url", downloadURL).

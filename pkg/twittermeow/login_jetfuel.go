@@ -1025,15 +1025,16 @@ func ensureLeadingSlash(path string) string {
 func parseJetfuelLoginResponse(body []byte) jetfuelLoginResponse {
 	strs := extractJetfuelStrings(body)
 	paths := make([]string, 0)
+	seenPaths := make(map[string]struct{})
 	fields := make([]string, 0)
 	for _, str := range strs {
 		for _, path := range jetfuelActionPathRegex.FindAllString(str, -1) {
-			paths = appendJetfuelPath(paths, path)
+			paths = appendJetfuelPath(paths, seenPaths, path)
 		}
 		if path := canonicalJetfuelActionPath(str); path != "" {
-			paths = appendJetfuelPath(paths, path)
+			paths = appendJetfuelPath(paths, seenPaths, path)
 		}
-		if jetfuelFieldRegex.MatchString(str) && !slices.Contains(fields, str) {
+		if jetfuelFieldRegex.MatchString(str) {
 			fields = append(fields, str)
 		}
 	}
@@ -1048,10 +1049,11 @@ func canonicalJetfuelActionPath(value string) string {
 	return jetfuelActionAliases[value]
 }
 
-func appendJetfuelPath(paths []string, path string) []string {
-	if path == "" || slices.Contains(paths, path) {
+func appendJetfuelPath(paths []string, seen map[string]struct{}, path string) []string {
+	if _, ok := seen[path]; ok || path == "" {
 		return paths
 	}
+	seen[path] = struct{}{}
 	return append(paths, path)
 }
 
@@ -1273,10 +1275,10 @@ func (jfr jetfuelLoginResponse) verificationCodeFields() []string {
 			strings.Contains(lower, "castle") {
 			continue
 		}
-		if strings.Contains(lower, "code") || strings.Contains(lower, "otp") ||
+		if (strings.Contains(lower, "code") || strings.Contains(lower, "otp") ||
 			strings.Contains(lower, "challenge") || strings.Contains(lower, "response") ||
-			strings.Contains(lower, "token") {
-			fields = appendJetfuelVerificationField(fields, field)
+			strings.Contains(lower, "token")) && !slices.Contains(preferred, field) {
+			fields = append(fields, field)
 		}
 	}
 	if len(fields) == 0 {
@@ -1303,7 +1305,7 @@ func (jfr jetfuelLoginResponse) phoneNumberVerificationFields() []string {
 			continue
 		}
 		if strings.Contains(lower, "phone") || strings.Contains(lower, "acid") {
-			fields = appendJetfuelVerificationField(fields, field)
+			fields = append(fields, field)
 		}
 	}
 	if len(fields) > 0 {

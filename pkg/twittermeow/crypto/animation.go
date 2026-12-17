@@ -9,8 +9,13 @@ import (
 
 func GenerateAnimationState(variableIndexes *[4]int, loadingAnims *[4][16][11]int, verificationToken string) string {
 	verificationTokenBytes, err := base64.StdEncoding.DecodeString(verificationToken)
-	if err != nil {
+	if err != nil || len(verificationTokenBytes) <= 5 {
 		return ""
+	}
+	for _, idx := range variableIndexes {
+		if idx < 0 || idx >= len(verificationTokenBytes) {
+			return ""
+		}
 	}
 	svgData := loadingAnims[verificationTokenBytes[5]%4][verificationTokenBytes[variableIndexes[0]]%16]
 	animationTime := int(verificationTokenBytes[variableIndexes[1]]%16) * int(verificationTokenBytes[variableIndexes[2]]%16) * int(verificationTokenBytes[variableIndexes[3]]%16)

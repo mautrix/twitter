@@ -394,6 +394,10 @@ func (xc *xchatWebsocketClient) runConnection(
 		HTTPClient: xc.client.websocketHTTP,
 	})
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		if resp != nil {
 			log.Err(err).Int("status", resp.StatusCode).Msg("Failed to dial XChat websocket")
 			return resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden,

@@ -470,6 +470,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 					StreamOrder: methods.ParseSnowflakeInt(evt.ID),
 				},
 				TargetMessage: MakeMessageID(deletedMsg.MessageID),
+				OnlyForMe:     evt.OnlyForMe,
 			}
 			allSuccess = xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(messageDeleteRemoteEvent)) && allSuccess
 		}

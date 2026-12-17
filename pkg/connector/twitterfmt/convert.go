@@ -49,6 +49,9 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 			if end < start {
 				end = start
 			}
+			if start < cursor {
+				continue
+			}
 			if url.ExpandedURL == "" {
 				end = urlTokenEnd(charArr, start, end)
 			}
@@ -70,7 +73,7 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 			}
 			if cursor < start {
 				body.WriteString(string(charArr[cursor:start]))
-				bodyHTML.WriteString(string(charArr[cursor:start]))
+				bodyHTML.WriteString(escapeHTML(string(charArr[cursor:start])))
 			}
 			expandedURL := url.ExpandedURL
 			displayURL := url.DisplayURL
@@ -81,14 +84,14 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 				displayURL = expandedURL
 			}
 			body.WriteString(expandedURL)
-			if expandedURL == "" {
-				bodyHTML.WriteString(rawURL)
-			} else {
+			if isWebURL(expandedURL) {
 				_, _ = fmt.Fprintf(&bodyHTML,
 					`<a href="%s">%s</a>`,
-					expandedURL,
-					displayURL,
+					escapeHTML(expandedURL),
+					escapeHTML(displayURL),
 				)
+			} else if expandedURL != "" {
+				bodyHTML.WriteString(escapeHTML(displayURL))
 			}
 			cursor = end
 		case types.UserMention:
@@ -98,6 +101,9 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 			end, endClamped := clamp(end)
 			if end < start {
 				end = start
+			}
+			if start < cursor {
+				continue
 			}
 			if startClamped || endClamped {
 				zerolog.Ctx(ctx).Debug().
@@ -115,7 +121,7 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 				body.WriteString(string(charArr[cursor:end]))
 			}
 			if cursor < start {
-				bodyHTML.WriteString(string(charArr[cursor:start]))
+				bodyHTML.WriteString(escapeHTML(string(charArr[cursor:start])))
 			}
 
 			uid := mention.IDStr
@@ -124,10 +130,10 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 					_, _ = fmt.Fprintf(&bodyHTML,
 						`<a href="https://x.com/%s">%s</a>`,
 						url.PathEscape(mention.ScreenName),
-						string(charArr[start:end]),
+						escapeHTML(string(charArr[start:end])),
 					)
 				} else {
-					bodyHTML.WriteString(string(charArr[start:end]))
+					bodyHTML.WriteString(escapeHTML(string(charArr[start:end])))
 				}
 				cursor = end
 				continue
@@ -135,7 +141,7 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 			ghost, err := portal.Bridge.GetGhostByID(ctx, networkid.UserID(uid)) // TODO use MakeUserID
 			if err != nil || ghost == nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to get ghost")
-				bodyHTML.WriteString(string(charArr[start:end]))
+				bodyHTML.WriteString(escapeHTML(string(charArr[start:end])))
 				cursor = end
 				continue
 			}
@@ -147,7 +153,7 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 			_, _ = fmt.Fprintf(&bodyHTML,
 				`<a href="%s">%s</a>`,
 				targetMXID.URI().MatrixToURL(),
-				string(charArr[start:end]),
+				escapeHTML(string(charArr[start:end])),
 			)
 			mentions.Add(targetMXID)
 			cursor = end
@@ -162,12 +168,21 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 	}
 
 	if msg.Entities != nil {
-		bodyHTML.WriteString(string(charArr[cursor:]))
+		bodyHTML.WriteString(escapeHTML(string(charArr[cursor:])))
 		content.Format = event.FormatHTML
 		content.FormattedBody = strings.ReplaceAll(bodyHTML.String(), "\n", "<br>")
 	}
 
 	return content
+}
+
+func escapeHTML(text string) string {
+	return html.EscapeString(html.UnescapeString(text))
+}
+
+func isWebURL(link string) bool {
+	lower := strings.ToLower(link)
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
 }
 
 func urlTokenEnd(text []rune, start, fallback int) int {

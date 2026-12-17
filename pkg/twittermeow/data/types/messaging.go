@@ -222,6 +222,7 @@ type MessageDelete struct {
 	RequestID      string            `json:"request_id,omitempty"`
 	ConversationID string            `json:"conversation_id,omitempty"`
 	Messages       []MessagesDeleted `json:"messages,omitempty"`
+	OnlyForMe      bool              `json:"only_for_me,omitempty"`
 }
 
 type MessagesDeleted struct {

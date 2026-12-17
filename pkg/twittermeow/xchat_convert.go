@@ -16,6 +16,8 @@ import (
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/methods"
 )
 
+const maxXChatAttachments = 20
+
 // convertXChatMessageToTwitterMessage converts an XChat MessageEvent with decrypted contents to a types.Message.
 // keyVersion is the conversation key version attached to the message, if any.
 func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *payload.MessageContents, keyVersion string) *types.Message {
@@ -42,8 +44,12 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 	}
 
 	// Convert attachments
-	if len(contents.Attachments) > 0 {
-		msgData.Attachments = convertXChatAttachments(evt, contents.Attachments)
+	attachments := contents.Attachments
+	if len(attachments) > maxXChatAttachments {
+		attachments = attachments[:maxXChatAttachments]
+	}
+	if len(attachments) > 0 {
+		msgData.Attachments = convertXChatAttachments(evt, attachments)
 		if len(msgData.Attachments) > 0 {
 			msgData.Attachment = msgData.Attachments[0]
 		}
@@ -61,7 +67,7 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 				msgData.Text += linkURL
 			}
 		}
-		msgData.OriginalAttachments = contents.Attachments
+		msgData.OriginalAttachments = attachments
 	}
 
 	// Convert reply data
@@ -467,6 +473,7 @@ func convertXChatMessageDelete(evt *payload.MessageEvent, del *payload.MessageDe
 		Time:           ptr.Val(evt.CreatedAtMsec),
 		ConversationID: ptr.Val(evt.ConversationId),
 		Messages:       messages,
+		OnlyForMe:      payload.DeleteMessageAction(ptr.Val(del.DeleteMessageAction)) == payload.DeleteMessageActionDeleteForSelf,
 	}
 }
 
