@@ -274,8 +274,8 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 				}
 				break
 			}
-			if errors.Is(err, twittermeow.ErrCouldNotAuthenticate) {
-				log.Err(err).Msg("Failed to load messages page")
+			if errors.Is(err, twittermeow.ErrCouldNotAuthenticate) || !tc.client.IsLoggedIn() {
+				log.Err(err).Bool("auth_cookie_present", tc.client.IsLoggedIn()).Msg("Failed to load messages page")
 				tc.noteXChatRuntime(runtimeGen, twittermeow.XChatSocketBadCredentials, err)
 				return
 			}
