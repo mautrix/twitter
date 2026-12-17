@@ -33,6 +33,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
@@ -708,6 +709,32 @@ func (tc *TwitterClient) resetPollingCursor(ctx context.Context, gen uint64) {
 	tc.pollingCursorResetGen.Store(gen)
 	tc.HandleCursorChange(ctx)
 	zerolog.Ctx(ctx).Info().Msg("Reset polling cursor from REST inbox state after polling error")
+}
+
+func (tc *TwitterClient) seedRESTPollingCursor(ctx context.Context, gen uint64) (string, error) {
+	seedCursor, err := twittermeow.MakePollingCursor(time.Now())
+	if err != nil {
+		return "", err
+	}
+	query := payload.DMRequestQuery{}.Default()
+	query.FilterLowQuality = false
+	query.Cursor = seedCursor
+	resp, err := tc.client.GetDMUserUpdates(ctx, &query)
+	if err != nil {
+		return "", err
+	} else if resp.UserEvents == nil || resp.UserEvents.Cursor == "" {
+		return "", nil
+	} else if ctx.Err() != nil || !tc.isRuntimeGen(gen) {
+		return "", ctx.Err()
+	}
+	cursor := resp.UserEvents.Cursor
+	if len(resp.UserEvents.Entries) > 0 {
+		cursor = query.Cursor
+	}
+	tc.client.GetSession().PollingCursor = cursor
+	tc.HandleCursorChange(ctx)
+	zerolog.Ctx(ctx).Info().Msg("Seeded REST polling cursor from user_updates")
+	return cursor, nil
 }
 
 func (tc *TwitterClient) syncOlderTrustedRESTChannels(ctx context.Context, initial *response.TwitterInboxData, syncedDMs int) {
