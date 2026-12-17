@@ -72,7 +72,7 @@ type jetfuelLoginResponse struct {
 }
 
 func (wls *WebLoginSession) startJetfuel(ctx context.Context) (*WebLoginResult, error) {
-	if err := wls.client.loadPage(ctx, endpoints.JETFUEL_LOGIN_DOCUMENT_URL); err != nil {
+	if err := wls.client.loadPage(ctx, endpoints.JETFUEL_LOGIN_DOCUMENT_URL, false); err != nil {
 		return nil, fmt.Errorf("failed to load X login page: %w", err)
 	}
 	if _, err := wls.client.jetfuelGet(ctx, endpoints.JETFUEL_LANDING_PATH); err != nil {

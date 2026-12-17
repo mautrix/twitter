@@ -26,7 +26,7 @@ func TestLiveJetfuelLoginLandingProbe(t *testing.T) {
 	defer cancel()
 
 	client := NewClient(cookies.NewCookies(nil), nil, zerolog.Nop())
-	if err := client.loadPage(ctx, jetfuelProbePageURL()); err != nil {
+	if err := client.loadPage(ctx, jetfuelProbePageURL(), false); err != nil {
 		t.Fatalf("loadPage() failed: %v", err)
 	}
 	if os.Getenv("TWITTER_DNT_PROBE") == "1" {
@@ -90,7 +90,7 @@ func TestLiveJetfuelIdentifierMetadataProbe(t *testing.T) {
 	defer cancel()
 
 	client := NewClient(cookies.NewCookies(nil), nil, zerolog.Nop())
-	if err := client.loadPage(ctx, jetfuelProbePageURL()); err != nil {
+	if err := client.loadPage(ctx, jetfuelProbePageURL(), false); err != nil {
 		t.Fatalf("loadPage() failed: %v", err)
 	}
 	if os.Getenv("TWITTER_DNT_PROBE") == "1" {

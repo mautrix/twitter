@@ -53,6 +53,18 @@ func (cloudflareRateLimitError) Is(target error) bool {
 	return errors.Is(ErrRatelimitExceeded, target)
 }
 
+var errSessionExpired error = sessionExpiredError{}
+
+type sessionExpiredError struct{}
+
+func (sessionExpiredError) Error() string {
+	return "session expired"
+}
+
+func (sessionExpiredError) Is(target error) bool {
+	return errors.Is(ErrCouldNotAuthenticate, target)
+}
+
 type RateLimitError struct {
 	Reset time.Time
 }
