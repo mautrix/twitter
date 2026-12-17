@@ -722,14 +722,12 @@ func (tc *TwitterClient) seedRESTPollingCursor(ctx context.Context, gen uint64) 
 	resp, err := tc.client.GetDMUserUpdates(ctx, &query)
 	if err != nil {
 		return "", err
-	} else if resp.UserEvents == nil || resp.UserEvents.Cursor == "" {
-		return "", nil
 	} else if ctx.Err() != nil || !tc.isRuntimeGen(gen) {
 		return "", ctx.Err()
 	}
-	cursor := resp.UserEvents.Cursor
-	if len(resp.UserEvents.Entries) > 0 {
-		cursor = query.Cursor
+	cursor := seedCursor
+	if resp.UserEvents != nil && resp.UserEvents.Cursor != "" && len(resp.UserEvents.Entries) == 0 {
+		cursor = resp.UserEvents.Cursor
 	}
 	tc.client.GetSession().PollingCursor = cursor
 	tc.HandleCursorChange(ctx)
