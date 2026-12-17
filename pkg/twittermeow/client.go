@@ -361,11 +361,14 @@ func (c *Client) haltPolling(gen uint64) {
 
 func (c *Client) Logout(ctx context.Context) error {
 	defer c.cookies.Set(cookies.XAuthToken, "")
-	return c.loadPage(ctx, endpoints.BASE_LOGOUT_URL)
+	return c.loadPage(ctx, endpoints.BASE_LOGOUT_URL, false)
 }
 
 func (c *Client) LoadMessagesPage(ctx context.Context) (CurrentUserProfile, error) {
-	err := c.loadPage(ctx, endpoints.BASE_MESSAGES_URL)
+	if !c.IsLoggedIn() {
+		return CurrentUserProfile{}, fmt.Errorf("failed to load messages page: %w", errSessionExpired)
+	}
+	err := c.loadPage(ctx, endpoints.BASE_MESSAGES_URL, true)
 	if err != nil {
 		return CurrentUserProfile{}, fmt.Errorf("failed to load messages page: %w", err)
 	}
