@@ -2,6 +2,7 @@ package twittermeow
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"math/rand/v2"
 	"sync/atomic"
@@ -12,7 +13,29 @@ import (
 
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/methods"
 )
+
+type pollingCursor struct {
+	Entries []pollingCursorEntry `thrift:"entries,1"`
+}
+
+type pollingCursorEntry struct {
+	MinID  int64 `thrift:"min_id,2"`
+	MaxID  int64 `thrift:"max_id,3"`
+	Offset int32 `thrift:"offset,5"`
+}
+
+func MakePollingCursor(t time.Time) (string, error) {
+	snowflake := max((t.UnixMilli()-methods.TwitterEpoch)<<22, 0)
+	encoded, err := payload.EncodeCompact(pollingCursor{
+		Entries: []pollingCursorEntry{{MinID: snowflake, MaxID: snowflake}},
+	})
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(encoded), nil
+}
 
 const (
 	minPollingInterval    = 60 * time.Second
