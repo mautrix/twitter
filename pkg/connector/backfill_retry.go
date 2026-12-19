@@ -19,7 +19,7 @@ const (
 	initialBackfillRetryDefaultDelay = time.Minute
 	initialBackfillRetryMaxDelay     = 15 * time.Minute
 	initialBackfillRetrySlack        = 2 * time.Second
-	initialBackfillRetryWaitTimeout  = 5 * time.Minute
+	initialBackfillRetryWaitTimeout  = 2 * time.Minute
 )
 
 type initialBackfillRetryState struct {
@@ -206,6 +206,7 @@ func (tc *TwitterClient) retryInitialBackfill(ctx context.Context, key networkid
 	case <-ctx.Done():
 	case <-time.After(initialBackfillRetryWaitTimeout):
 		log.Warn().Msg("Timed out waiting for initial forward backfill retry")
+		tc.finishInitialBackfillRetry(key)
 	}
 }
 
