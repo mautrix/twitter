@@ -71,10 +71,11 @@ type TwitterClient struct {
 	xchatUncheckedInboxGaps sync.Map
 	xchatFailuresLoaded     bool
 
-	initialBackfillRetryLock    sync.Mutex
-	initialBackfillRetries      map[networkid.PortalKey]*initialBackfillRetryState
-	initialBackfillRetryAt      time.Time
-	initialBackfillRetryRunning bool
+	initialBackfillRetryLock sync.Mutex
+	initialBackfillRetries   map[networkid.PortalKey]*initialBackfillRetryState
+	initialBackfillRetryAt   time.Time
+	initialBackfillRetryCtx  context.Context
+	initialBackfillRetryDone chan struct{}
 
 	runtimeMu      sync.Mutex
 	runtimeGen     uint64
@@ -220,6 +221,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 			return
 		}
 	}
+	tc.startInitialBackfillRetries(ctx)
 	if err := tc.restoreXChatFailedEvents(); err != nil {
 		log.Err(err).Msg("Failed to load pending XChat event failures")
 		tc.userLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateUnknownError, Error: "twitter-failed-events-load-failed"})

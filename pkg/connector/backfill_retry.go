@@ -19,6 +19,7 @@ const (
 	initialBackfillRetryDefaultDelay = time.Minute
 	initialBackfillRetryMaxDelay     = 15 * time.Minute
 	initialBackfillRetrySlack        = 2 * time.Second
+	initialBackfillRetryWaitTimeout  = 5 * time.Minute
 )
 
 type initialBackfillRetryState struct {
@@ -36,6 +37,10 @@ func (tc *TwitterClient) queueInitialBackfillRetry(ctx context.Context, portalKe
 		retryAt = maxRetryAt
 	}
 	retryAt = retryAt.Add(initialBackfillRetrySlack)
+
+	tc.connectLock.Lock()
+	connectCtx := tc.connectCtx
+	tc.connectLock.Unlock()
 
 	tc.initialBackfillRetryLock.Lock()
 	defer tc.initialBackfillRetryLock.Unlock()
@@ -58,17 +63,55 @@ func (tc *TwitterClient) queueInitialBackfillRetry(ctx context.Context, portalKe
 	if retryAt.After(tc.initialBackfillRetryAt) {
 		tc.initialBackfillRetryAt = retryAt
 	}
-	if !tc.initialBackfillRetryRunning {
-		tc.initialBackfillRetryRunning = true
-		go tc.runInitialBackfillRetries(tc.getConnectCtx())
+	if connectCtx != nil {
+		tc.startInitialBackfillRetriesLocked(connectCtx)
 	}
+}
+
+func (tc *TwitterClient) startInitialBackfillRetries(ctx context.Context) {
+	tc.initialBackfillRetryLock.Lock()
+	defer tc.initialBackfillRetryLock.Unlock()
+	tc.startInitialBackfillRetriesLocked(ctx)
+}
+
+func (tc *TwitterClient) startInitialBackfillRetriesLocked(ctx context.Context) {
+	if ctx.Err() != nil || (tc.initialBackfillRetryCtx != nil && tc.initialBackfillRetryCtx.Err() == nil) {
+		return
+	}
+	hasPending := false
+	for _, state := range tc.initialBackfillRetries {
+		if state.pending {
+			hasPending = true
+			break
+		}
+	}
+	if !hasPending {
+		return
+	}
+	prevDone := tc.initialBackfillRetryDone
+	done := make(chan struct{})
+	tc.initialBackfillRetryCtx = ctx
+	tc.initialBackfillRetryDone = done
+	go func() {
+		defer close(done)
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-ctx.Done():
+				return
+			}
+		}
+		tc.runInitialBackfillRetries(ctx)
+	}()
 }
 
 func (tc *TwitterClient) takeInitialBackfillRetries(ctx context.Context) (time.Time, []networkid.PortalKey) {
 	tc.initialBackfillRetryLock.Lock()
 	defer tc.initialBackfillRetryLock.Unlock()
 	if ctx.Err() != nil {
-		tc.initialBackfillRetryRunning = false
+		if tc.initialBackfillRetryCtx == ctx {
+			tc.initialBackfillRetryCtx = nil
+		}
 		return time.Time{}, nil
 	} else if time.Now().Before(tc.initialBackfillRetryAt) {
 		return tc.initialBackfillRetryAt, nil
@@ -79,8 +122,8 @@ func (tc *TwitterClient) takeInitialBackfillRetries(ctx context.Context) (time.T
 			keys = append(keys, key)
 		}
 	}
-	if len(keys) == 0 {
-		tc.initialBackfillRetryRunning = false
+	if len(keys) == 0 && tc.initialBackfillRetryCtx == ctx {
+		tc.initialBackfillRetryCtx = nil
 	}
 	return time.Time{}, keys
 }
@@ -93,6 +136,7 @@ func (tc *TwitterClient) initialBackfillRetryBlocked() bool {
 
 func (tc *TwitterClient) runInitialBackfillRetries(ctx context.Context) {
 	log := tc.userLogin.Log.With().Str("action", "retry initial forward backfill").Logger()
+	logCtx := log.WithContext(ctx)
 	for {
 		retryAt, keys := tc.takeInitialBackfillRetries(ctx)
 		if !retryAt.IsZero() {
@@ -110,14 +154,14 @@ func (tc *TwitterClient) runInitialBackfillRetries(ctx context.Context) {
 			if ctx.Err() != nil || tc.initialBackfillRetryBlocked() {
 				break
 			}
-			tc.retryInitialBackfill(key)
+			tc.retryInitialBackfill(logCtx, key)
 			retried++
 		}
 		log.Debug().Int("retried", retried).Int("portal_count", len(keys)).Msg("Finished initial forward backfill retry round")
 	}
 }
 
-func (tc *TwitterClient) retryInitialBackfill(key networkid.PortalKey) {
+func (tc *TwitterClient) retryInitialBackfill(ctx context.Context, key networkid.PortalKey) {
 	tc.initialBackfillRetryLock.Lock()
 	state, ok := tc.initialBackfillRetries[key]
 	if !ok || !state.pending {
@@ -128,16 +172,49 @@ func (tc *TwitterClient) retryInitialBackfill(key networkid.PortalKey) {
 	state.attempts++
 	tc.initialBackfillRetryLock.Unlock()
 
-	tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
+	log := zerolog.Ctx(ctx).With().Object("portal_key", key).Logger()
+	portal, err := tc.connector.br.GetExistingPortalByKey(ctx, key)
+	if err != nil || portal == nil || portal.MXID == "" {
+		if err != nil {
+			log.Err(err).Msg("Failed to get portal to retry initial forward backfill")
+		}
+		tc.finishInitialBackfillRetry(key)
+		return
+	}
+
+	done := make(chan struct{})
+	res := tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventChatResync,
 			PortalKey: key,
 			Timestamp: time.Now(),
+			PostHandleFunc: func(_ context.Context, _ *bridgev2.Portal) {
+				tc.finishInitialBackfillRetry(key)
+				close(done)
+			},
 		},
 		CheckNeedsBackfillFunc: func(_ context.Context, latestMessage *database.Message) (bool, error) {
 			return latestMessage == nil, nil
 		},
 	})
+	if !res.Queued {
+		tc.finishInitialBackfillRetry(key)
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-time.After(initialBackfillRetryWaitTimeout):
+		log.Warn().Msg("Timed out waiting for initial forward backfill retry")
+	}
+}
+
+func (tc *TwitterClient) finishInitialBackfillRetry(key networkid.PortalKey) {
+	tc.initialBackfillRetryLock.Lock()
+	if state, ok := tc.initialBackfillRetries[key]; ok && !state.pending {
+		delete(tc.initialBackfillRetries, key)
+	}
+	tc.initialBackfillRetryLock.Unlock()
 }
 
 func (tc *TwitterClient) clearInitialBackfillRetry(key networkid.PortalKey) {
