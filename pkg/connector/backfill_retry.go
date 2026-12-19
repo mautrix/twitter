@@ -206,7 +206,6 @@ func (tc *TwitterClient) retryInitialBackfill(ctx context.Context, key networkid
 	case <-ctx.Done():
 	case <-time.After(initialBackfillRetryWaitTimeout):
 		log.Warn().Msg("Timed out waiting for initial forward backfill retry")
-		tc.finishInitialBackfillRetry(key)
 	}
 }
 
