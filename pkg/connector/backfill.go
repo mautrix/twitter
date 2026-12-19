@@ -88,6 +88,18 @@ func (tc *TwitterClient) fetchRESTMessagesForCursorMode(
 }
 
 func (tc *TwitterClient) FetchMessages(ctx context.Context, fetchParams bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+	resp, err := tc.fetchMessages(ctx, fetchParams)
+	if fetchParams.Forward && fetchParams.AnchorMessage == nil {
+		if err == nil {
+			tc.clearInitialBackfillRetry(fetchParams.Portal.PortalKey)
+		} else if errors.Is(err, twittermeow.ErrRatelimitExceeded) {
+			tc.queueInitialBackfillRetry(ctx, fetchParams.Portal.PortalKey, err)
+		}
+	}
+	return resp, err
+}
+
+func (tc *TwitterClient) fetchMessages(ctx context.Context, fetchParams bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
 	conversationID := ParsePortalID(fetchParams.Portal.PortalKey.ID)
 	meta := fetchParams.Portal.Metadata.(*PortalMetadata)
 	cursorMode := parseRESTBackfillCursorMode(fetchParams.Cursor)

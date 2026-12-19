@@ -71,6 +71,11 @@ type TwitterClient struct {
 	xchatUncheckedInboxGaps sync.Map
 	xchatFailuresLoaded     bool
 
+	initialBackfillRetryLock    sync.Mutex
+	initialBackfillRetries      map[networkid.PortalKey]*initialBackfillRetryState
+	initialBackfillRetryAt      time.Time
+	initialBackfillRetryRunning bool
+
 	runtimeMu      sync.Mutex
 	runtimeGen     uint64
 	runtimeStarted bool
