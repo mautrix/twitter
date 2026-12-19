@@ -82,6 +82,11 @@ func (c *Client) MakeRequestFull(ctx context.Context, params MakeRequestParams) 
 		resp, respDat, err := c.makeRequestDirect(ctx, params)
 		dur := time.Since(start)
 		c.updateRateLimit(rateLimitKey, resp)
+		if errors.Is(err, ErrRatelimitExceeded) {
+			if rlErr := c.checkRateLimit(rateLimitKey); rlErr != nil {
+				err = fmt.Errorf("%w (%w)", err, rlErr)
+			}
+		}
 		if err == nil {
 			logLevel := zerolog.DebugLevel
 			if strings.Contains(params.URL, "dm/user_updates.json") {
