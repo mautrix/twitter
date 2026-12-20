@@ -104,6 +104,9 @@ type Client struct {
 
 	rateLimitResets map[string]time.Time
 	rateLimitLock   sync.Mutex
+
+	conversationPagePaceLock sync.Mutex
+	nextConversationPageAt   time.Time
 }
 
 const (

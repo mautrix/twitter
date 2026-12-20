@@ -800,7 +800,36 @@ func (c *Client) GetUsersByIdsForXChat(ctx context.Context, variables *payload.G
 	return makeXChatQueryRequest[response.GetUsersByIdsForXChatResponse](c, ctx, endpoints.GET_USERS_BY_IDS_FOR_XCHAT_URL, variables, "GetUsersByIdsForXChat")
 }
 
+const conversationPageMinInterval = 250 * time.Millisecond
+
+func (c *Client) waitForConversationPageSlot(ctx context.Context) error {
+	if err := c.checkRateLimit(getRateLimitKey(endpoints.GET_CONVERSATION_PAGE_QUERY_URL)); err != nil {
+		return err
+	}
+	c.conversationPagePaceLock.Lock()
+	now := time.Now()
+	slot := c.nextConversationPageAt
+	if slot.Before(now) {
+		slot = now
+	}
+	c.nextConversationPageAt = slot.Add(conversationPageMinInterval)
+	c.conversationPagePaceLock.Unlock()
+	if wait := time.Until(slot); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
 func (c *Client) GetConversationPage(ctx context.Context, variables *payload.GetConversationPageQueryVariables) (*response.GetConversationPageQueryResponse, error) {
+	if err := c.waitForConversationPageSlot(ctx); err != nil {
+		return nil, err
+	}
 	return makeXChatQueryRequest[response.GetConversationPageQueryResponse](c, ctx, endpoints.GET_CONVERSATION_PAGE_QUERY_URL, variables, "GetConversationPage")
 }
 
