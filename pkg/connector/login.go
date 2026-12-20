@@ -1032,8 +1032,12 @@ func (t *TwitterLogin) SubmitCookies(ctx context.Context, cookies map[string]str
 	}
 	if t.isWaitingForWebLoginCastleToken() {
 		wasSelectingMethod := t.webLoginCastleStage == webLoginCastleStageAuthMethod
+		wasSendingLoginAcid := t.webLoginCastleStage == webLoginCastleStageLoginAcid
 		wasSubmitting := t.webLoginWebviewSubmit != nil
 		step, err := t.submitWebCastleTokenInput(ctx, cookies)
+		if wasSendingLoginAcid && err == nil && step != nil && step.StepID == LoginStepIDCastleToken {
+			return t.switchToCookieLogin(msgErrUseXSignInPageForStep.Message()), nil
+		}
 		if wasSelectingMethod && err == nil && step != nil && step.StepID == LoginStepIDCastleToken {
 			if !wasSubmitting {
 				t.webLoginAuthMethod = ""
