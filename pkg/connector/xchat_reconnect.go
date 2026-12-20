@@ -262,7 +262,7 @@ func (tc *TwitterClient) processXChatInboxPage(
 				}
 			}
 
-			latestMessage, syncErr := tc.syncXChatChannel(pageCtx, item, nil, true)
+			latestMessage, syncErr := tc.syncXChatChannel(pageCtx, item, nil, !repairTruncatedItems)
 			if syncErr != nil {
 				log.Warn().
 					Err(syncErr).

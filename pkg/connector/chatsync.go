@@ -196,7 +196,7 @@ func shouldEmitChatInfoUpdate(chatInfo *bridgev2.ChatInfo, portalRoomType databa
 
 // syncXChatChannel syncs a single conversation from XChat inbox data.
 // Creates the portal synchronously if it doesn't exist.
-func (tc *TwitterClient) syncXChatChannel(ctx context.Context, item *response.XChatInboxItem, users map[string]*types.User, fromInbox bool) (*database.Message, error) {
+func (tc *TwitterClient) syncXChatChannel(ctx context.Context, item *response.XChatInboxItem, users map[string]*types.User, fullInbox bool) (*database.Message, error) {
 	potentialGroupKey := networkid.PortalKey{ID: MakePortalID(item.ConversationDetail.ConversationID)}
 	if _, isGroup := restGroupPortalAliasKey(potentialGroupKey); isGroup {
 		defer tc.lockGroupPortal(item.ConversationDetail.ConversationID)()
@@ -270,7 +270,7 @@ func (tc *TwitterClient) syncXChatChannel(ctx context.Context, item *response.XC
 			},
 			BundledBackfillData: xchatBundledBackfill{
 				item:      item,
-				fromInbox: fromInbox,
+				fullInbox: fullInbox,
 			},
 		})
 		if !xchatRemoteEventHandled(result) {
