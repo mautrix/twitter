@@ -61,8 +61,9 @@ type TwitterClient struct {
 	userLocalLock     sync.Mutex
 	pendingMuteEchoes map[networkid.PortalID][]bool
 
-	cookieLock sync.Mutex
-	loggedOut  bool
+	cookieLock  sync.Mutex
+	loggedOut   bool
+	cookiesMeta *UserLoginMetadata
 
 	connectLock    sync.Mutex
 	connectCtx     context.Context
@@ -88,6 +89,7 @@ func NewTwitterClient(login *bridgev2.UserLogin, connector *TwitterConnector, cl
 		connector:        connector,
 		client:           client,
 		userLogin:        login,
+		cookiesMeta:      login.Metadata.(*UserLoginMetadata),
 		userCache:        make(map[string]*types.User),
 		participantCache: make(map[string][]types.Participant),
 	}
@@ -836,7 +838,8 @@ func (tc *TwitterClient) saveCookies(ctx context.Context) {
 	tc.cookieLock.Lock()
 	defer tc.cookieLock.Unlock()
 	log := zerolog.Ctx(ctx)
-	if tc.loggedOut || tc.userLogin.Client != tc {
+	// A re-login replaces the metadata before it replaces the client.
+	if tc.loggedOut || tc.userLogin.Client != tc || tc.userLogin.Metadata != tc.cookiesMeta {
 		log.Debug().Msg("Not saving updated cookies of a client that is no longer active")
 		return
 	}
@@ -844,7 +847,7 @@ func (tc *TwitterClient) saveCookies(ctx context.Context) {
 		log.Debug().Msg("Not saving updated cookies without a session")
 		return
 	}
-	tc.userLogin.Metadata.(*UserLoginMetadata).Cookies = tc.client.GetCookieString()
+	tc.cookiesMeta.Cookies = tc.client.GetCookieString()
 	if err := tc.userLogin.Save(context.WithoutCancel(ctx)); err != nil {
 		log.Err(err).Msg("Failed to save updated cookies")
 	} else {
