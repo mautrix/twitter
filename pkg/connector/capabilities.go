@@ -39,6 +39,7 @@ var generalCaps = &bridgev2.NetworkGeneralCapabilities{
 			LookupUsername: true,
 			Search:         false, // TODO allow search
 		},
+		ProfileUpdate: true,
 	},
 }
 
