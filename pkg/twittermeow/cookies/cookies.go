@@ -117,15 +117,18 @@ func (c *Cookies) Set(key XCookieName, value string) {
 	c.store[string(key)] = value
 }
 
-func (c *Cookies) UpdateFromResponse(r *http.Response) {
+func (c *Cookies) UpdateFromResponse(r *http.Response) (changed bool) {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 	for _, cookie := range r.Cookies() {
+		oldValue, existed := c.store[cookie.Name]
 		if cookie.MaxAge < 0 || (!cookie.Expires.IsZero() && cookie.Expires.Before(time.Now())) {
 			delete(c.store, cookie.Name)
+			changed = changed || existed
 		} else {
-			//log.Println(fmt.Sprintf("updated cookie %s to value %s", cookie.Name, cookie.Value))
 			c.store[cookie.Name] = cookie.Value
+			changed = changed || !existed || oldValue != cookie.Value
 		}
 	}
+	return
 }

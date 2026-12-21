@@ -79,6 +79,7 @@ type Client struct {
 	xchatEventHandler         XChatEventHandler
 	onCursorChanged           func(ctx context.Context)
 	onConversationDataRefresh ConversationDataCallback
+	onCookiesUpdated          func(ctx context.Context)
 	onXChatConnect            XChatConnectHandler
 	xchatConnectHandlerMu     sync.RWMutex
 	onXChatState              XChatStateHandler
@@ -424,6 +425,10 @@ func (c *Client) SetXChatEventHandler(handler XChatEventHandler) {
 // This is called when conversation data is fetched on-demand (e.g., during key refresh).
 func (c *Client) SetConversationDataCallback(callback ConversationDataCallback) {
 	c.onConversationDataRefresh = callback
+}
+
+func (c *Client) SetCookiesUpdatedCallback(callback func(ctx context.Context)) {
+	c.onCookiesUpdated = callback
 }
 
 // SetXChatConnectHandler sets the catch-up hook that runs before each newly
@@ -774,7 +779,7 @@ func (c *Client) makeAPIRequest(ctx context.Context, opts apiRequestOpts) (*http
 	}
 	headers := c.buildHeaders(headerOpts)
 
-	return c.MakeRequestFull(ctx, MakeRequestParams{
+	resp, respBody, err := c.MakeRequestFull(ctx, MakeRequestParams{
 		URL:          opts.URL,
 		Method:       opts.Method,
 		Headers:      headers,
@@ -783,6 +788,11 @@ func (c *Client) makeAPIRequest(ctx context.Context, opts apiRequestOpts) (*http
 		DontReadBody: opts.DontReadResponse,
 		Idempotent:   opts.Idempotent,
 	})
+	// The cookie store has no domains, so only take cookies from x.com itself, like page loads do.
+	if err == nil && isXCookieResponse(resp) && c.cookies.UpdateFromResponse(resp) && c.onCookiesUpdated != nil {
+		c.onCookiesUpdated(ctx)
+	}
+	return resp, respBody, err
 }
 
 func (c *Client) SetActiveConversation(conversationID string) {

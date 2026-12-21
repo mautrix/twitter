@@ -61,6 +61,9 @@ type TwitterClient struct {
 	userLocalLock     sync.Mutex
 	pendingMuteEchoes map[networkid.PortalID][]bool
 
+	cookieLock sync.Mutex
+	loggedOut  bool
+
 	connectLock    sync.Mutex
 	connectCtx     context.Context
 	connectCancel  context.CancelFunc
@@ -93,6 +96,7 @@ func NewTwitterClient(login *bridgev2.UserLogin, connector *TwitterConnector, cl
 	client.SetConversationDataCallback(tc.HandleConversationDataRefresh)
 	client.SetXChatGapHandler(tc.catchupXChatConversationGap)
 	client.SetXChatStateHandler(tc.noteXChatRuntime)
+	client.SetCookiesUpdatedCallback(tc.saveCookies)
 	// Ensure current user ID is available even if cookies omit twid
 	client.SetCurrentUserID(ParseUserLoginID(login.ID))
 	tc.matrixParser = &format.HTMLParser{
@@ -252,6 +256,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		for {
 			_, err := tc.client.LoadMessagesPage(ctx)
 			if err == nil {
+				tc.saveCookies(ctx)
 				if meta.Session != nil && meta.Session.PollingCursor != "" {
 					tc.client.GetSession().PollingCursor = meta.Session.PollingCursor
 				}
@@ -827,6 +832,26 @@ func (tc *TwitterClient) saveUserLoginState(ctx context.Context) error {
 	return tc.userLogin.Save(ctx)
 }
 
+func (tc *TwitterClient) saveCookies(ctx context.Context) {
+	tc.cookieLock.Lock()
+	defer tc.cookieLock.Unlock()
+	log := zerolog.Ctx(ctx)
+	if tc.loggedOut || tc.userLogin.Client != tc {
+		log.Debug().Msg("Not saving updated cookies of a client that is no longer active")
+		return
+	}
+	if !tc.client.IsLoggedIn() || tc.client.GetCookies()[string(cookies.XCt0)] == "" {
+		log.Debug().Msg("Not saving updated cookies without a session")
+		return
+	}
+	tc.userLogin.Metadata.(*UserLoginMetadata).Cookies = tc.client.GetCookieString()
+	if err := tc.userLogin.Save(context.WithoutCancel(ctx)); err != nil {
+		log.Err(err).Msg("Failed to save updated cookies")
+	} else {
+		log.Debug().Msg("Saved updated cookies")
+	}
+}
+
 func (tc *TwitterClient) Disconnect() {
 	tc.cancelConnect()
 	tc.client.Disconnect()
@@ -838,6 +863,9 @@ func (tc *TwitterClient) IsLoggedIn() bool {
 
 func (tc *TwitterClient) LogoutRemote(ctx context.Context) {
 	log := zerolog.Ctx(ctx)
+	tc.cookieLock.Lock()
+	tc.loggedOut = true
+	tc.cookieLock.Unlock()
 	err := tc.client.Logout(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to log out")
