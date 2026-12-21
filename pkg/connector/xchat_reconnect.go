@@ -483,8 +483,9 @@ func (tc *TwitterClient) isDeletedXChatConversationWithoutRoom(ctx context.Conte
 }
 
 type xchatHandoffResume struct {
-	Cursor        *payload.XChatCursor
-	MaxSequenceID string
+	Cursor             *payload.XChatCursor
+	MaxSequenceID      string
+	MessagePullVersion *int
 }
 
 func (tc *TwitterClient) syncXChatInboxAfterConnect(
@@ -525,14 +526,21 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 	}
 	if resume != nil {
 		state.MaxSequenceID = resume.MaxSequenceID
+		if resume.MessagePullVersion != nil {
+			state.MessagePullVersion = cloneXChatInt(resume.MessagePullVersion)
+		}
 		state.Cursor = resume.Cursor
 	}
 	var rateLimited bool
 	var rateLimitedCursor *payload.XChatCursor
 	var fetchedSequenceID string
+	var fetchedMessagePullVersion *int
 	fetched := func(page response.XChatInboxPage) response.XChatInboxPage {
 		if page.MaxUserSequenceID != nil {
 			fetchedSequenceID = maxXChatSequenceID(fetchedSequenceID, *page.MaxUserSequenceID)
+		}
+		if page.MessagePullVersion != nil {
+			fetchedMessagePullVersion = cloneXChatInt(page.MessagePullVersion)
 		}
 		return page
 	}
@@ -583,16 +591,23 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 		if partial {
 			runDrain = nil
 		}
-		rateLimited, rateLimitedCursor, fetchedSequenceID = false, nil, state.MaxSequenceID
+		rateLimited, rateLimitedCursor = false, nil
+		fetchedSequenceID = state.MaxSequenceID
+		fetchedMessagePullVersion = cloneXChatInt(state.MessagePullVersion)
 		var err error
 		result, err = runXChatPriorityCatchup(ctx, state, ops, tc.prepareXChatSnapshotProfiles, processor.ConversationRecoveryPending, runDrain)
 		if err != nil {
 			if !rateLimited {
 				return nil, err
 			}
-			next := &xchatHandoffResume{Cursor: rateLimitedCursor, MaxSequenceID: state.MaxSequenceID}
+			next := &xchatHandoffResume{
+				Cursor:             rateLimitedCursor,
+				MaxSequenceID:      state.MaxSequenceID,
+				MessagePullVersion: cloneXChatInt(state.MessagePullVersion),
+			}
 			if rateLimitedCursor != nil {
 				next.MaxSequenceID = fetchedSequenceID
+				next.MessagePullVersion = cloneXChatInt(fetchedMessagePullVersion)
 			}
 			return next, err
 		}
@@ -600,6 +615,7 @@ func (tc *TwitterClient) syncXChatInboxAfterConnect(
 			break
 		}
 		state.MaxSequenceID = fetchedSequenceID
+		state.MessagePullVersion = cloneXChatInt(fetchedMessagePullVersion)
 		state.Cursor = nil
 	}
 
