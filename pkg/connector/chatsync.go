@@ -204,11 +204,14 @@ func (tc *TwitterClient) syncXChatChannel(ctx context.Context, item *response.XC
 	}
 	log := zerolog.Ctx(ctx)
 
-	if item.IsDeletedByViewer {
-		if err := tc.deleteExistingXChatPortal(ctx, item); err != nil {
+	if tc.isXChatItemDeletedByViewer(item) {
+		kept, err := tc.deleteExistingXChatPortal(ctx, item)
+		if err != nil {
 			return nil, err
 		}
-		return nil, nil
+		if !kept {
+			return nil, nil
+		}
 	}
 	if tc.shouldSkipDeletedRemovedGroupItem(item) {
 		return nil, nil

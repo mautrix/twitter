@@ -251,14 +251,17 @@ func (tc *TwitterClient) processXChatInboxPage(
 		g.Go(func() error {
 			conversationID := item.ConversationDetail.ConversationID
 			handledSequenceID := processor.ConversationSequenceID(conversationID)
-			if item.IsDeletedByViewer {
-				log.Debug().Str("conversation_id", conversationID).Msg("Skipping XChat conversation deleted by viewer")
-				if err := tc.deleteExistingXChatPortal(pageCtx, item); err != nil {
+			if tc.isXChatItemDeletedByViewer(item) {
+				kept, err := tc.deleteExistingXChatPortal(pageCtx, item)
+				if err != nil {
 					return err
 				}
-				processor.MarkConversationCaughtUp(conversationID)
-				tc.xchatUncheckedInboxGaps.Delete(conversationID)
-				return processor.ResolveInboxItemFailures(pageCtx, item)
+				if !kept {
+					log.Debug().Str("conversation_id", conversationID).Msg("Skipping XChat conversation deleted by viewer")
+					processor.MarkConversationCaughtUp(conversationID)
+					tc.xchatUncheckedInboxGaps.Delete(conversationID)
+					return processor.ResolveInboxItemFailures(pageCtx, item)
+				}
 			}
 			if tc.shouldSkipDeletedRemovedGroupItem(item) {
 				log.Debug().Str("conversation_id", conversationID).Msg("Skipping locally deleted removed XChat group")
@@ -472,10 +475,8 @@ func xchatItemReachesMessage(item *response.XChatInboxItem, message *database.Me
 	return false
 }
 
-func (tc *TwitterClient) isDeletedXChatConversationWithoutRoom(ctx context.Context, item *response.XChatInboxItem) bool {
-	var deletedAt, lastMessageAt time.Time
-	encoded := append(slices.Clone(item.LatestMessageEvents), item.EncodedMessageEvents...)
-	encoded = append(encoded, item.LatestNotifiableMessageCreateEvent)
+func xchatItemDeleteTimestamps(item *response.XChatInboxItem) (deletedAt, lastMessageAt time.Time, deleteSeqID string) {
+	encoded := slices.Concat(item.LatestMessageEvents, item.EncodedMessageEvents, []string{item.LatestNotifiableMessageCreateEvent})
 	for _, raw := range encoded {
 		if raw == "" {
 			continue
@@ -487,10 +488,24 @@ func (tc *TwitterClient) isDeletedXChatConversationWithoutRoom(ctx context.Conte
 		ts := methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
 		if evt.Detail.ConversationDeleteEvent != nil && ts.After(deletedAt) {
 			deletedAt = ts
+			deleteSeqID = ptr.Val(evt.SequenceId)
 		} else if evt.Detail.MessageCreateEvent != nil && ts.After(lastMessageAt) {
 			lastMessageAt = ts
 		}
 	}
+	return deletedAt, lastMessageAt, deleteSeqID
+}
+
+func (tc *TwitterClient) isXChatItemDeletedByViewer(item *response.XChatInboxItem) bool {
+	if item == nil || !item.IsDeletedByViewer {
+		return false
+	}
+	deletedAt, lastMessageAt, _ := xchatItemDeleteTimestamps(item)
+	return deletedAt.IsZero() || !lastMessageAt.After(deletedAt)
+}
+
+func (tc *TwitterClient) isDeletedXChatConversationWithoutRoom(ctx context.Context, item *response.XChatInboxItem) bool {
+	deletedAt, lastMessageAt, _ := xchatItemDeleteTimestamps(item)
 	if deletedAt.IsZero() || lastMessageAt.After(deletedAt) {
 		return false
 	}
@@ -507,30 +522,18 @@ func (tc *TwitterClient) isDeletedXChatConversationWithoutRoom(ctx context.Conte
 	return true
 }
 
-func xchatItemMaxTimestamp(item *response.XChatInboxItem) time.Time {
-	var maxTS time.Time
-	for _, raw := range slices.Concat(item.LatestMessageEvents, item.EncodedMessageEvents, []string{item.LatestNotifiableMessageCreateEvent}) {
-		if raw == "" {
-			continue
-		}
-		evt, err := twittermeow.DecodeMessageEvent(raw)
-		if err != nil {
-			continue
-		}
-		if ts := methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec)); ts.After(maxTS) {
-			maxTS = ts
-		}
-	}
-	return maxTS
-}
-
-func (tc *TwitterClient) deleteExistingXChatPortal(ctx context.Context, item *response.XChatInboxItem) error {
+func (tc *TwitterClient) deleteExistingXChatPortal(ctx context.Context, item *response.XChatInboxItem) (kept bool, err error) {
 	conversationID := item.ConversationDetail.ConversationID
 	if tc.connector == nil || tc.connector.br == nil || tc.userLogin == nil || conversationID == "" {
-		return nil
+		return false, nil
 	}
-	deletedAt := xchatItemMaxTimestamp(item)
-	streamOrder := methods.ParseSnowflakeInt(xchatItemMaxSequenceID(item))
+	deletedAt, lastMessageAt, deleteSeqID := xchatItemDeleteTimestamps(item)
+	cutoffTS := deletedAt
+	streamOrder := methods.ParseSnowflakeInt(deleteSeqID)
+	if cutoffTS.IsZero() {
+		cutoffTS = lastMessageAt
+		streamOrder = methods.ParseSnowflakeInt(xchatItemMaxSequenceID(item))
+	}
 	portalKeys := []networkid.PortalKey{tc.MakePortalKeyFromID(conversationID)}
 	if restKey, ok := restGroupPortalAliasKey(portalKeys[0]); ok {
 		portalKeys = append(portalKeys, restKey)
@@ -538,16 +541,17 @@ func (tc *TwitterClient) deleteExistingXChatPortal(ctx context.Context, item *re
 	for _, portalKey := range portalKeys {
 		portal, err := tc.connector.br.GetExistingPortalByKey(ctx, portalKey)
 		if err != nil {
-			return fmt.Errorf("check existing XChat portal for deletion: %w", err)
+			return false, fmt.Errorf("check existing XChat portal for deletion: %w", err)
 		}
 		if portal == nil || portal.MXID == "" {
 			continue
 		}
-		if !deletedAt.IsZero() {
-			newerMessage, err := tc.connector.br.DB.Message.GetFirstNonFakePartAfterTime(ctx, portalKey, deletedAt)
+		if !cutoffTS.IsZero() {
+			newerMessage, err := tc.connector.br.DB.Message.GetFirstNonFakePartAfterTime(ctx, portalKey, cutoffTS)
 			if err != nil {
-				return fmt.Errorf("check newer messages before deleting XChat portal %s: %w", conversationID, err)
+				return false, fmt.Errorf("check newer messages before deleting XChat portal %s: %w", conversationID, err)
 			} else if newerMessage != nil {
+				kept = true
 				continue
 			}
 		}
@@ -559,15 +563,15 @@ func (tc *TwitterClient) deleteExistingXChatPortal(ctx context.Context, item *re
 					return c.Str("conversation_id", conversationID)
 				},
 				StreamOrder: streamOrder,
-				Timestamp:   deletedAt,
+				Timestamp:   cutoffTS,
 			},
 			OnlyForMe: true,
 		})
 		if !xchatRemoteEventHandled(result) {
-			return fmt.Errorf("delete XChat portal %s: %v", conversationID, result.Error)
+			return false, fmt.Errorf("delete XChat portal %s: %v", conversationID, result.Error)
 		}
 	}
-	return nil
+	return kept, nil
 }
 
 type xchatHandoffResume struct {
