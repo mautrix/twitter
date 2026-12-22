@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -441,11 +442,6 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				PortalKey: tc.MakePortalKeyFromID(evt.ConversationID),
 				Sender:    tc.MakeEventSender(senderID),
 				Timestamp: readUpTo,
-				PreHandleFunc: func(ctx context.Context, portal *bridgev2.Portal) {
-					if intent := tc.userLogin.User.DoublePuppet(ctx); intent != nil {
-						_ = intent.EnsureJoined(ctx, portal.MXID)
-					}
-				},
 			},
 			LastTarget:          lastTarget,
 			Targets:             targets,
@@ -590,11 +586,46 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 		}))
 
 	case *types.ParticipantsJoin:
+		selfID := tc.currentUserID()
+		selfIncluded := selfID != "" && slices.ContainsFunc(evt.Participants, func(p types.Participant) bool {
+			return p.UserID == selfID
+		})
+		if selfIncluded {
+			tc.clearDeletedRemovedGroup(ctx, evt.ConversationID)
+		}
 		changeEvt := tc.buildMemberChangeEvent(evt.ConversationID, evt.ID, evt.Time, evt.Participants, event.MembershipJoin)
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(changeEvt))
+		if !xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(changeEvt)) {
+			return false
+		}
+		if selfIncluded {
+			return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
+				EventMeta: simplevent.EventMeta{
+					Type:      bridgev2.RemoteEventChatResync,
+					PortalKey: tc.MakePortalKeyFromID(evt.ConversationID),
+					Timestamp: methods.ParseMsecTimestamp(evt.Time),
+				},
+				GetChatInfoFunc: tc.GetChatInfo,
+			}))
+		}
+		return true
 
 	case *types.ParticipantsLeave:
 		changeEvt := tc.buildMemberChangeEvent(evt.ConversationID, evt.ID, evt.Time, evt.Participants, event.MembershipLeave)
+		selfID := tc.currentUserID()
+		selfIncluded := selfID != "" && slices.ContainsFunc(evt.Participants, func(p types.Participant) bool {
+			return p.UserID == selfID
+		})
+		if selfIncluded && !tc.isSharedGroupPortal(ctx, evt.ConversationID) {
+			changeEvt.ChatInfoChange.ChatInfo = &bridgev2.ChatInfo{
+				ExtraUpdates: setXChatRemovedFromGroup(true),
+			}
+			changeEvt.ChatInfoChange.MemberChanges.PowerLevels = xchatRemovedGroupPowerLevels()
+			changeEvt.ChatInfoChange.MemberChanges.MemberMap.Set(bridgev2.ChatMember{
+				EventSender: tc.MakeEventSender(selfID),
+				Membership:  event.MembershipJoin,
+				PowerLevel:  ptr.Ptr(xchatMemberPowerLevel),
+			})
+		}
 		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(changeEvt))
 
 	case *types.XChatConversationMuteChange:
