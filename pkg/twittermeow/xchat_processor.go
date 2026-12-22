@@ -1,6 +1,7 @@
 package twittermeow
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -95,8 +96,12 @@ func (p *XChatEventProcessor) emitKeyNotForUsNotice(ctx context.Context, evt *pa
 	return p.emitEvent(ctx, ConvertXChatUndecryptableNotice(evt))
 }
 
-func (p *XChatEventProcessor) refreshMissingKey(ctx context.Context, conversationID, keyVersion string) (notForUs bool, refreshErr, err error) {
-	cacheKey := conversationID + "|" + keyVersion
+func (p *XChatEventProcessor) refreshKey(
+	ctx context.Context,
+	cacheKey string,
+	keepOnSuccess bool,
+	fetch func(context.Context) (notForUs bool, refreshErr, err error),
+) (notForUs bool, refreshErr, err error) {
 	p.keyRefreshLock.Lock()
 	refresh := p.keyRefreshes[cacheKey]
 	for refresh != nil && (refresh.notForUs || refresh.at.IsZero() || time.Since(refresh.at) <= failedKeyRefreshTTL) {
@@ -107,7 +112,9 @@ func (p *XChatEventProcessor) refreshMissingKey(ctx context.Context, conversatio
 			return false, ctx.Err(), ctx.Err()
 		}
 		p.keyRefreshLock.Lock()
-		if p.keyRefreshes[cacheKey] == refresh || (!errors.Is(refresh.err, context.Canceled) && !errors.Is(refresh.err, context.DeadlineExceeded)) {
+		isCanceled := errors.Is(refresh.err, context.Canceled) || errors.Is(refresh.err, context.DeadlineExceeded) ||
+			errors.Is(refresh.refreshErr, context.Canceled) || errors.Is(refresh.refreshErr, context.DeadlineExceeded)
+		if p.keyRefreshes[cacheKey] == refresh || !isCanceled {
 			p.keyRefreshLock.Unlock()
 			return refresh.notForUs, refresh.refreshErr, refresh.err
 		}
@@ -123,7 +130,7 @@ func (p *XChatEventProcessor) refreshMissingKey(ctx context.Context, conversatio
 	defer func() {
 		p.keyRefreshLock.Lock()
 		refresh.notForUs, refresh.refreshErr, refresh.err, refresh.at = notForUs, refreshErr, err, time.Now()
-		if (!notForUs && err == nil) || ctx.Err() != nil {
+		if (!keepOnSuccess && !notForUs && err == nil) || ctx.Err() != nil {
 			if p.keyRefreshes[cacheKey] == refresh {
 				delete(p.keyRefreshes, cacheKey)
 			}
@@ -131,7 +138,13 @@ func (p *XChatEventProcessor) refreshMissingKey(ctx context.Context, conversatio
 		close(refresh.done)
 		p.keyRefreshLock.Unlock()
 	}()
-	return p.fetchMissingKey(ctx, conversationID, keyVersion)
+	return fetch(ctx)
+}
+
+func (p *XChatEventProcessor) refreshMissingKey(ctx context.Context, conversationID, keyVersion string) (notForUs bool, refreshErr, err error) {
+	return p.refreshKey(ctx, conversationID+"|"+keyVersion, false, func(ctx context.Context) (bool, error, error) {
+		return p.fetchMissingKey(ctx, conversationID, keyVersion)
+	})
 }
 
 func (p *XChatEventProcessor) evictKeyRefreshesLocked() {
@@ -168,6 +181,21 @@ func (p *XChatEventProcessor) fetchMissingKey(ctx context.Context, conversationI
 		err = errors.Join(err, refreshErr)
 	}
 	return false, refreshErr, err
+}
+
+func (p *XChatEventProcessor) refreshDecryptFailedKey(ctx context.Context, conversationID, keyVersion string) (refreshErr, retryableErr error) {
+	_, refreshErr, retryableErr = p.refreshKey(ctx, "decrypt|"+conversationID+"|"+keyVersion, true, func(ctx context.Context) (bool, error, error) {
+		fetchErr, storeErr, eventErr := p.client.refreshConversationKeys(ctx, conversationID)
+		combined := errors.Join(fetchErr, storeErr, eventErr)
+		if combined != nil {
+			p.log.Warn().Err(combined).
+				Str("conversation_id", conversationID).
+				Str("key_version", keyVersion).
+				Msg("Failed to refresh conversation keys after decrypt failure")
+		}
+		return false, combined, errors.Join(fetchErr, storeErr)
+	})
+	return refreshErr, retryableErr
 }
 
 // SetFailedEventPersistence restores durable failures before the first connection.
@@ -985,40 +1013,84 @@ func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt
 			Str("conversation_id", conversationID).
 			Str("key_version", keyVersion).
 			Logger()
-		contentsKey, err := crypto.MessageContentsKey(convKey.Key, evt, mce)
+		var userMeta *payload.UserMetadata
+		decryptWithKey := func(key []byte) error {
+			contentsKey, err := crypto.MessageContentsKey(key, evt, mce)
+			if err != nil {
+				p.log.Warn().
+					Err(err).
+					Str("sequence_id", ptr.Val(evt.SequenceId)).
+					Str("conversation_id", conversationID).
+					Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
+					Msg("Failed to derive message key, skipping message")
+				return fmt.Errorf("derive XChat message key: %w", err)
+			}
+			if isUserMetadata {
+				userMeta, err = crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
+				if err != nil {
+					return fmt.Errorf("decrypt XChat user metadata: %w", err)
+				}
+				return nil
+			}
+			contents, err = crypto.DecryptMessageEntryContentsBytesDebug(contentsBytes, contentsKey, &debugLog)
+			if err != nil {
+				return fmt.Errorf("decrypt XChat message contents: %w", err)
+			}
+			return nil
+		}
+		err = decryptWithKey(convKey.Key)
+		if errors.Is(err, crypto.ErrDecryptFailed) {
+			refreshErr, retryableErr := p.refreshDecryptFailedKey(ctx, conversationID, keyVersion)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			refreshedKey, lookupErr := p.client.keyManager.GetConversationKey(ctx, conversationID, keyVersion)
+			if lookupErr != nil && !errors.Is(lookupErr, crypto.ErrKeyNotFound) && !errors.Is(lookupErr, crypto.ErrKeyNotForUs) {
+				return fmt.Errorf("reload XChat conversation key %s after decrypt failure: %w", keyVersion, lookupErr)
+			}
+			if lookupErr == nil && refreshedKey != nil && len(refreshedKey.Key) > 0 && !bytes.Equal(refreshedKey.Key, convKey.Key) {
+				err = decryptWithKey(refreshedKey.Key)
+			}
+			if errors.Is(err, crypto.ErrDecryptFailed) {
+				if retryableErr != nil &&
+					!errors.Is(retryableErr, response.ErrConversationDataMissing) &&
+					!errors.Is(retryableErr, ErrClientNotPermitted) &&
+					!errors.Is(retryableErr, ErrConversationDoesntExist) {
+					return fmt.Errorf("refresh XChat conversation key %s after decrypt failure: %w", keyVersion, retryableErr)
+				}
+				p.log.Warn().
+					Err(err).
+					AnErr("refresh_error", refreshErr).
+					Str("sequence_id", ptr.Val(evt.SequenceId)).
+					Str("conversation_id", conversationID).
+					Str("key_version", keyVersion).
+					Int("contents_len", len(contentsBytes)).
+					Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
+					Msg("Failed to decrypt XChat message contents after key refresh, skipping")
+				return p.emitKeyNotForUsNotice(ctx, evt, isUserMetadata)
+			}
+		}
 		if err != nil {
-			p.log.Warn().
-				Err(err).
-				Str("sequence_id", ptr.Val(evt.SequenceId)).
-				Str("conversation_id", conversationID).
-				Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
-				Msg("Failed to derive message key, skipping message")
-			return fmt.Errorf("derive XChat message key: %w", err)
+			if !isUserMetadata {
+				p.log.Warn().
+					Err(err).
+					Str("sequence_id", ptr.Val(evt.SequenceId)).
+					Str("conversation_id", conversationID).
+					Int("contents_len", len(contentsBytes)).
+					Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
+					Msg("Failed to decrypt message contents, skipping")
+			}
+			return err
 		}
 		if isUserMetadata {
-			meta, err := crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
-			if err != nil {
-				return fmt.Errorf("decrypt XChat user metadata: %w", err)
-			} else if !mce.HasPinnedConversationsSideEffect() {
+			if !mce.HasPinnedConversationsSideEffect() {
 				return nil
 			}
 			return p.emitEvent(ctx, &types.XChatPinnedConversations{
 				SequenceID:      ptr.Val(evt.SequenceId),
-				ConversationIDs: meta.PinnedConversationIds,
+				ConversationIDs: userMeta.PinnedConversationIds,
 				Timestamp:       methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec)),
 			})
-		}
-
-		contents, err = crypto.DecryptMessageEntryContentsBytesDebug(contentsBytes, contentsKey, &debugLog)
-		if err != nil {
-			p.log.Warn().
-				Err(err).
-				Str("sequence_id", ptr.Val(evt.SequenceId)).
-				Str("conversation_id", conversationID).
-				Int("contents_len", len(contentsBytes)).
-				Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
-				Msg("Failed to decrypt message contents, skipping")
-			return fmt.Errorf("decrypt XChat message contents: %w", err)
 		}
 	} else {
 		// No conversation key version - parse as plaintext Thrift.
@@ -1239,30 +1311,14 @@ func (p *XChatEventProcessor) processConversationKeyChange(ctx context.Context, 
 		return errors.New("current user ID is empty while handling XChat key change")
 	}
 
-	var ourEncryptedKey, ourPublicKeyVersion string
-	ownKeyCount := 0
-
-	for _, pk := range ckce.ConversationParticipantKeys {
-		if ptr.Val(pk.UserId) != ownUserID {
-			continue
-		}
-		ownKeyCount++
-		if ourEncryptedKey == "" {
-			ourEncryptedKey = ptr.Val(pk.EncryptedConversationKey)
-			ourPublicKeyVersion = ptr.Val(pk.PublicKeyVersion)
-			p.log.Info().Msg("Found encrypted key for current user")
-		}
-	}
-
-	if ourEncryptedKey == "" {
+	convKeyBytes, ourPublicKeyVersion, ownKeyCount, err := UnwrapOwnConversationKey(ckce.ConversationParticipantKeys, ownUserID, signingKey)
+	if err == nil && len(convKeyBytes) == 0 {
 		p.log.Warn().
 			Str("conversation_id", conversationID).
 			Str("own_user_id", ownUserID).
 			Msg("No encrypted key for own user in key change event")
 		return nil
 	}
-
-	convKeyBytes, err := crypto.UnwrapConversationKey(ourEncryptedKey, signingKey.DecryptKeyB64)
 	if errors.Is(err, crypto.ErrKeyNotForUs) {
 		p.log.Warn().Err(err).
 			Str("conversation_id", conversationID).
