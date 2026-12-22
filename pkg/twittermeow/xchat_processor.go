@@ -1139,6 +1139,9 @@ func (p *XChatEventProcessor) processGroupChangeEvent(ctx context.Context, evt *
 
 	switch {
 	case gc.GroupMemberAdd != nil:
+		if p.isBeforeSnapshotBoundary(ctx, evt) {
+			return nil
+		}
 		if err := p.emitEvent(ctx, convertXChatGroupMemberAdd(evt, gc.GroupMemberAdd)); err != nil {
 			return err
 		}
@@ -1153,6 +1156,9 @@ func (p *XChatEventProcessor) processGroupChangeEvent(ctx context.Context, evt *
 			Timestamp:      methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec)),
 		})
 	case gc.GroupMemberRemove != nil:
+		if p.isBeforeSnapshotBoundary(ctx, evt) {
+			return nil
+		}
 		return p.emitEvent(ctx, convertXChatGroupMemberRemove(evt, gc.GroupMemberRemove))
 	case gc.GroupTitleChange != nil:
 		return p.emitEvent(ctx, convertXChatGroupTitleChange(evt, gc.GroupTitleChange))
@@ -1171,8 +1177,14 @@ func (p *XChatEventProcessor) processGroupChangeEvent(ctx context.Context, evt *
 			Msg("Received GroupCreate event")
 		return nil
 	case gc.GroupAdminAdd != nil:
+		if p.isBeforeSnapshotBoundary(ctx, evt) {
+			return nil
+		}
 		return p.emitEvent(ctx, convertXChatGroupAdminChange(evt, gc.GroupAdminAdd.AdminIds, true))
 	case gc.GroupAdminRemove != nil:
+		if p.isBeforeSnapshotBoundary(ctx, evt) {
+			return nil
+		}
 		return p.emitEvent(ctx, convertXChatGroupAdminChange(evt, gc.GroupAdminRemove.AdminIds, false))
 	case gc.GroupInviteEnable != nil:
 		p.log.Debug().

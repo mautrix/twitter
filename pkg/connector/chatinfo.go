@@ -129,8 +129,11 @@ func (tc *TwitterClient) isDMChatInfoComplete(info *bridgev2.ChatInfo) bool {
 }
 
 func (tc *TwitterClient) currentUserID() string {
-	currentUserID := strings.TrimSpace(tc.client.GetCurrentUserID())
-	if currentUserID == "" {
+	var currentUserID string
+	if tc.client != nil {
+		currentUserID = strings.TrimSpace(tc.client.GetCurrentUserID())
+	}
+	if currentUserID == "" && tc.userLogin != nil {
 		currentUserID = ParseUserLoginID(tc.userLogin.ID)
 	}
 	return currentUserID
