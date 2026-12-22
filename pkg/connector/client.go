@@ -463,8 +463,11 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		}
 		if errors.Is(err, errXChatInboxCursorStalled) && meta.XChatInboxCursor != nil {
 			fetchLog.Warn().Msg("Discarding stalled XChat inbox cursor, next retry starts a new inbox snapshot")
+			tc.saveLock.Lock()
 			meta.XChatInboxCursor = nil
-			if saveErr := tc.saveUserLoginState(ctx); saveErr != nil {
+			saveErr := tc.unlockedSaveUserLoginState(ctx)
+			tc.saveLock.Unlock()
+			if saveErr != nil {
 				fetchLog.Err(saveErr).Msg("Failed to save user login after discarding stalled XChat inbox cursor")
 			}
 		}
@@ -640,6 +643,8 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	// rewriting them here could clobber a newer reconnect checkpoint.
 	tc.xchatInboxSyncLock.Lock()
 	defer tc.xchatInboxSyncLock.Unlock()
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
 	if remoteProfile != nil {
 		if tc.userLogin.RemoteName != remoteProfile.Username ||
 			tc.userLogin.RemoteProfile != *remoteProfile {
@@ -655,8 +660,9 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		log.Warn().Msg("Post-migration encrypted room sync paused; will resume from saved inbox cursor")
 	}
 
-	// Save session state
-	tc.HandleCursorChange(ctx)
+	if err := tc.unlockedSaveUserLoginState(ctx); err != nil {
+		log.Err(err).Msg("Failed to save user login after XChat inbox sync")
+	}
 }
 
 const xchatInboxRateLimitRetryDelay = 5 * time.Minute
