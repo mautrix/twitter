@@ -61,6 +61,10 @@ type TwitterClient struct {
 	userLocalLock     sync.Mutex
 	pendingMuteEchoes map[networkid.PortalID][]bool
 
+	saveLock    sync.Mutex
+	loggedOut   bool
+	cookiesMeta *UserLoginMetadata
+
 	connectLock    sync.Mutex
 	connectCtx     context.Context
 	connectCancel  context.CancelFunc
@@ -85,6 +89,7 @@ func NewTwitterClient(login *bridgev2.UserLogin, connector *TwitterConnector, cl
 		connector:        connector,
 		client:           client,
 		userLogin:        login,
+		cookiesMeta:      login.Metadata.(*UserLoginMetadata),
 		userCache:        make(map[string]*types.User),
 		participantCache: make(map[string][]types.Participant),
 	}
@@ -93,6 +98,7 @@ func NewTwitterClient(login *bridgev2.UserLogin, connector *TwitterConnector, cl
 	client.SetConversationDataCallback(tc.HandleConversationDataRefresh)
 	client.SetXChatGapHandler(tc.catchupXChatConversationGap)
 	client.SetXChatStateHandler(tc.noteXChatRuntime)
+	client.SetCookiesUpdatedCallback(tc.saveCookies)
 	// Ensure current user ID is available even if cookies omit twid
 	client.SetCurrentUserID(ParseUserLoginID(login.ID))
 	tc.matrixParser = &format.HTMLParser{
@@ -227,8 +233,10 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	// the previous import stopped.
 	if meta.PendingEncryptedSync && meta.XChatInboxCursor == nil {
 		log.Info().Msg("Post-migration: forcing full resync for encrypted rooms")
+		tc.saveLock.Lock()
 		meta.Session = nil          // Clear cached session
 		meta.MaxUserSequenceID = "" // Reset sequence to fetch all messages
+		tc.saveLock.Unlock()
 	}
 	fullInboxSyncInProgress := meta.PendingEncryptedSync || meta.MaxUserSequenceID == "" || meta.XChatInboxCursor != nil
 
@@ -252,6 +260,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		for {
 			_, err := tc.client.LoadMessagesPage(ctx)
 			if err == nil {
+				tc.saveCookies(ctx)
 				if meta.Session != nil && meta.Session.PollingCursor != "" {
 					tc.client.GetSession().PollingCursor = meta.Session.PollingCursor
 				}
@@ -454,8 +463,11 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		}
 		if errors.Is(err, errXChatInboxCursorStalled) && meta.XChatInboxCursor != nil {
 			fetchLog.Warn().Msg("Discarding stalled XChat inbox cursor, next retry starts a new inbox snapshot")
+			tc.saveLock.Lock()
 			meta.XChatInboxCursor = nil
-			if saveErr := tc.saveUserLoginState(ctx); saveErr != nil {
+			saveErr := tc.unlockedSaveUserLoginState(ctx)
+			tc.saveLock.Unlock()
+			if saveErr != nil {
 				fetchLog.Err(saveErr).Msg("Failed to save user login after discarding stalled XChat inbox cursor")
 			}
 		}
@@ -631,6 +643,8 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	// rewriting them here could clobber a newer reconnect checkpoint.
 	tc.xchatInboxSyncLock.Lock()
 	defer tc.xchatInboxSyncLock.Unlock()
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
 	if remoteProfile != nil {
 		if tc.userLogin.RemoteName != remoteProfile.Username ||
 			tc.userLogin.RemoteProfile != *remoteProfile {
@@ -646,8 +660,9 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		log.Warn().Msg("Post-migration encrypted room sync paused; will resume from saved inbox cursor")
 	}
 
-	// Save session state
-	tc.HandleCursorChange(ctx)
+	if err := tc.unlockedSaveUserLoginState(ctx); err != nil {
+		log.Err(err).Msg("Failed to save user login after XChat inbox sync")
+	}
 }
 
 const xchatInboxRateLimitRetryDelay = 5 * time.Minute
@@ -735,6 +750,8 @@ func validatedNextXChatInboxCursor(page response.XChatInboxPage) (*payload.XChat
 }
 
 func (tc *TwitterClient) saveXChatInboxCheckpoint(ctx context.Context, cursor *payload.XChatCursor, maxSeqID string, msgPullVersion *int) error {
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
 	meta := tc.userLogin.Metadata.(*UserLoginMetadata)
 	previousCursor := meta.XChatInboxCursor
 	previousMaxSequenceID := meta.MaxUserSequenceID
@@ -755,7 +772,7 @@ func (tc *TwitterClient) saveXChatInboxCheckpoint(ctx context.Context, cursor *p
 	if msgPullVersion != nil {
 		meta.MessagePullVersion = cloneXChatInt(msgPullVersion)
 	}
-	if err := tc.saveUserLoginState(ctx); err != nil {
+	if err := tc.unlockedSaveUserLoginState(ctx); err != nil {
 		meta.XChatInboxCursor = previousCursor
 		meta.MaxUserSequenceID = previousMaxSequenceID
 		meta.MessagePullVersion = previousMessagePullVersion
@@ -786,8 +803,9 @@ func (tc *TwitterClient) restoreXChatFailedEvents() error {
 	}
 	meta := tc.userLogin.Metadata.(*UserLoginMetadata)
 	err := tc.client.GetXChatProcessor().SetFailedEventPersistence(meta.XChatFailedEvents, func(ctx context.Context, pending map[string]string) error {
-		meta.XChatFailedEvents = pending
-		return tc.userLogin.Save(ctx)
+		return tc.saveUserLogin(ctx, func(meta *UserLoginMetadata) {
+			meta.XChatFailedEvents = pending
+		})
 	})
 	if err != nil {
 		return err
@@ -816,7 +834,20 @@ func (tc *TwitterClient) HandleCursorChange(ctx context.Context) {
 	}
 }
 
+func (tc *TwitterClient) saveUserLogin(ctx context.Context, update func(meta *UserLoginMetadata)) error {
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
+	update(tc.userLogin.Metadata.(*UserLoginMetadata))
+	return tc.userLogin.Save(ctx)
+}
+
 func (tc *TwitterClient) saveUserLoginState(ctx context.Context) error {
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
+	return tc.unlockedSaveUserLoginState(ctx)
+}
+
+func (tc *TwitterClient) unlockedSaveUserLoginState(ctx context.Context) error {
 	meta := tc.userLogin.Metadata.(*UserLoginMetadata)
 	if tc.connector.Config.CacheSession {
 		meta.Session = tc.client.GetSession()
@@ -825,6 +856,27 @@ func (tc *TwitterClient) saveUserLoginState(ctx context.Context) error {
 		}
 	}
 	return tc.userLogin.Save(ctx)
+}
+
+func (tc *TwitterClient) saveCookies(ctx context.Context) {
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
+	log := zerolog.Ctx(ctx)
+	// A re-login replaces the metadata before it replaces the client.
+	if tc.loggedOut || tc.userLogin.Client != tc || tc.userLogin.Metadata != tc.cookiesMeta {
+		log.Debug().Msg("Not saving updated cookies of a client that is no longer active")
+		return
+	}
+	if !tc.client.IsLoggedIn() || tc.client.GetCookies()[string(cookies.XCt0)] == "" {
+		log.Debug().Msg("Not saving updated cookies without a session")
+		return
+	}
+	tc.cookiesMeta.Cookies = tc.client.GetCookieString()
+	if err := tc.userLogin.Save(context.WithoutCancel(ctx)); err != nil {
+		log.Err(err).Msg("Failed to save updated cookies")
+	} else {
+		log.Debug().Msg("Saved updated cookies")
+	}
 }
 
 func (tc *TwitterClient) Disconnect() {
@@ -838,6 +890,9 @@ func (tc *TwitterClient) IsLoggedIn() bool {
 
 func (tc *TwitterClient) LogoutRemote(ctx context.Context) {
 	log := zerolog.Ctx(ctx)
+	tc.saveLock.Lock()
+	tc.loggedOut = true
+	tc.saveLock.Unlock()
 	err := tc.client.Logout(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to log out")
@@ -851,7 +906,9 @@ func (tc *TwitterClient) IsThisUser(_ context.Context, userID networkid.UserID) 
 func (tc *TwitterClient) FullReconnect() {
 	tc.Disconnect()
 	tc.xchatInboxSyncLock.Lock()
+	tc.saveLock.Lock()
 	tc.userLogin.Metadata.(*UserLoginMetadata).Session = nil
+	tc.saveLock.Unlock()
 	tc.xchatInboxSyncLock.Unlock()
 	tc.Connect(tc.userLogin.Log.WithContext(tc.connector.br.BackgroundCtx))
 }

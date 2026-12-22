@@ -66,8 +66,7 @@ func (tc *TwitterClient) RegisterPushNotifications(ctx context.Context, pushType
 	case bridgev2.PushTypeWeb:
 		meta := tc.userLogin.Metadata.(*UserLoginMetadata)
 		if meta.PushKeys == nil {
-			meta.GeneratePushKeys()
-			err := tc.userLogin.Save(ctx)
+			err := tc.saveUserLogin(ctx, (*UserLoginMetadata).GeneratePushKeys)
 			if err != nil {
 				return fmt.Errorf("failed to save push key: %w", err)
 			}
