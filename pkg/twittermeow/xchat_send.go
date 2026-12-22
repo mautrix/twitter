@@ -302,26 +302,85 @@ func (c *Client) SendXChatTypingNotification(ctx context.Context, conversationID
 	return c.SendXChatPayload(ctx, &payload.Message{MessageEvent: event})
 }
 
+func UnwrapOwnConversationKey(participantKeys []*payload.ConversationParticipantKey, ownUserID string, signingKey *crypto.SigningKeyPair) ([]byte, string, int, error) {
+	if signingKey == nil || signingKey.DecryptKeyB64 == "" {
+		return nil, "", 0, errors.New("own XChat decryption key is missing")
+	}
+	var matchingVersion, fallback []*payload.ConversationParticipantKey
+	ownKeyCount := 0
+	for _, pk := range participantKeys {
+		if pk == nil || ptr.Val(pk.UserId) != ownUserID {
+			continue
+		}
+		ownKeyCount++
+		if ptr.Val(pk.EncryptedConversationKey) == "" {
+			continue
+		}
+		if signingKey.KeyVersion != "" && ptr.Val(pk.PublicKeyVersion) == signingKey.KeyVersion {
+			matchingVersion = append(matchingVersion, pk)
+		} else {
+			fallback = append(fallback, pk)
+		}
+	}
+	candidates := append(matchingVersion, fallback...)
+	if len(candidates) == 0 {
+		return nil, "", ownKeyCount, nil
+	}
+	var lastErr error
+	var lastPubKeyVersion string
+	matchingNotForUs := false
+	for i, pk := range candidates {
+		pubKeyVersion := ptr.Val(pk.PublicKeyVersion)
+		convKeyBytes, err := crypto.UnwrapConversationKey(ptr.Val(pk.EncryptedConversationKey), signingKey.DecryptKeyB64)
+		if err == nil {
+			return convKeyBytes, pubKeyVersion, ownKeyCount, nil
+		}
+		isMatching := i < len(matchingVersion)
+		if isMatching && errors.Is(err, crypto.ErrKeyNotForUs) {
+			matchingNotForUs = true
+			lastErr = err
+			lastPubKeyVersion = pubKeyVersion
+			continue
+		}
+		if matchingNotForUs {
+			continue
+		}
+		if lastErr == nil || (errors.Is(lastErr, crypto.ErrKeyNotForUs) && !errors.Is(err, crypto.ErrKeyNotForUs)) {
+			lastErr = err
+			lastPubKeyVersion = pubKeyVersion
+		}
+	}
+	return nil, lastPubKeyVersion, ownKeyCount, lastErr
+}
+
 // RefreshConversationKeys fetches conversation data and processes key change events.
 // Called when message decryption fails due to missing keys.
 // Also invokes the conversation data callback (if set) to sync room data.
 func (c *Client) RefreshConversationKeys(ctx context.Context, conversationID string) error {
+	fetchErr, storeErr, eventErr := c.refreshConversationKeys(ctx, conversationID)
+	if fetchErr != nil {
+		return fetchErr
+	}
+	return errors.Join(storeErr, eventErr)
+}
+
+func (c *Client) refreshConversationKeys(ctx context.Context, conversationID string) (fetchErr, storeErr, eventErr error) {
 	vars := payload.NewInboxPageConversationDataQueryVariables(conversationID, true)
 	resp, err := c.GetConversationData(ctx, vars)
 	if err != nil {
-		return fmt.Errorf("fetch conversation data: %w", err)
+		return fmt.Errorf("fetch conversation data: %w", err), nil, nil
 	}
 
 	item, err := resp.Item(conversationID)
 	if err != nil {
-		return fmt.Errorf("fetch conversation data: %w", err)
+		return fmt.Errorf("fetch conversation data: %w", err), nil, nil
 	}
 
 	// Sync room data even if one key event was malformed: the response may still
 	// contain complete member/profile data and other usable keys.
-	keyErr := c.processKeyChangeEventsFromItem(ctx, conversationID, &item)
+	storeErr, eventErr = c.processKeyChangeEventsFromItem(ctx, conversationID, &item)
 	c.notifyConversationDataRefresh(ctx, conversationID, item)
-	return keyErr
+	return nil, storeErr, eventErr
 }
 
 func (c *Client) notifyConversationDataRefresh(ctx context.Context, conversationID string, item response.XChatInboxItem) {
@@ -333,27 +392,27 @@ func (c *Client) notifyConversationDataRefresh(ctx context.Context, conversation
 	go callback(ctx, conversationID, &item)
 }
 
-func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversationID string, item *response.XChatInboxItem) error {
+func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversationID string, item *response.XChatInboxItem) (storeErr, eventErr error) {
 	if conversationID == "" {
-		return errors.New("conversation ID is empty")
+		return errors.New("conversation ID is empty"), nil
 	}
 	if item == nil || len(item.LatestConversationKeyChangeEvents)+len(item.EncodedMessageEvents) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	signingKey, err := c.keyManager.GetOwnSigningKey(ctx)
 	if err != nil {
-		return fmt.Errorf("get signing key: %w", err)
+		return fmt.Errorf("get signing key: %w", err), nil
 	}
 	if signingKey == nil || signingKey.DecryptKeyB64 == "" {
-		return errors.New("own XChat decryption key is missing")
+		return errors.New("own XChat decryption key is missing"), nil
 	}
 	ownUserID := c.GetCurrentUserID()
 	if ownUserID == "" {
-		return fmt.Errorf("current user ID is empty")
+		return fmt.Errorf("current user ID is empty"), nil
 	}
 
-	var eventErrs []error
+	var storeErrs, eventErrs []error
 	keyEventCount := len(item.LatestConversationKeyChangeEvents)
 	encodedEvents := make([]string, 0, keyEventCount+len(item.EncodedMessageEvents))
 	encodedEvents = append(encodedEvents, item.LatestConversationKeyChangeEvents...)
@@ -392,24 +451,11 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 			continue
 		}
 
-		var ourEncryptedKey, ourPublicKeyVersion string
-		ownKeyCount := 0
-		for _, pk := range ckce.ConversationParticipantKeys {
-			if ptr.Val(pk.UserId) != ownUserID {
-				continue
-			}
-			ownKeyCount++
-			if ourEncryptedKey == "" {
-				ourEncryptedKey = ptr.Val(pk.EncryptedConversationKey)
-				ourPublicKeyVersion = ptr.Val(pk.PublicKeyVersion)
-			}
-		}
-		if ourEncryptedKey == "" {
+		keyVersion := ptr.Val(ckce.ConversationKeyVersion)
+		convKeyBytes, ourPublicKeyVersion, ownKeyCount, err := UnwrapOwnConversationKey(ckce.ConversationParticipantKeys, ownUserID, signingKey)
+		if err == nil && len(convKeyBytes) == 0 {
 			continue
 		}
-
-		keyVersion := ptr.Val(ckce.ConversationKeyVersion)
-		convKeyBytes, err := crypto.UnwrapConversationKey(ourEncryptedKey, signingKey.DecryptKeyB64)
 		if errors.Is(err, crypto.ErrKeyNotForUs) {
 			c.Logger.Debug().
 				Str("conversation_id", conversationID).
@@ -420,7 +466,7 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 				Msg("Conversation key in key change event is not encrypted for our key pair")
 			if keyVersion != "" {
 				if putErr := c.keyManager.PutConversationKeyNotForUs(ctx, conversationID, keyVersion); putErr != nil {
-					eventErrs = append(eventErrs, fmt.Errorf("store conversation key event %d: %w", index, putErr))
+					storeErrs = append(storeErrs, fmt.Errorf("store conversation key event %d: %w", index, putErr))
 				}
 				continue
 			}
@@ -452,8 +498,8 @@ func (c *Client) processKeyChangeEventsFromItem(ctx context.Context, conversatio
 			CreatedAt:      keyCreatedAt,
 		})
 		if err != nil {
-			eventErrs = append(eventErrs, fmt.Errorf("store conversation key event %d: %w", index, err))
+			storeErrs = append(storeErrs, fmt.Errorf("store conversation key event %d: %w", index, err))
 		}
 	}
-	return errors.Join(eventErrs...)
+	return errors.Join(storeErrs...), errors.Join(eventErrs...)
 }
