@@ -61,7 +61,7 @@ type TwitterClient struct {
 	userLocalLock     sync.Mutex
 	pendingMuteEchoes map[networkid.PortalID][]bool
 
-	cookieLock  sync.Mutex
+	saveLock    sync.Mutex
 	loggedOut   bool
 	cookiesMeta *UserLoginMetadata
 
@@ -794,7 +794,7 @@ func (tc *TwitterClient) restoreXChatFailedEvents() error {
 	meta := tc.userLogin.Metadata.(*UserLoginMetadata)
 	err := tc.client.GetXChatProcessor().SetFailedEventPersistence(meta.XChatFailedEvents, func(ctx context.Context, pending map[string]string) error {
 		meta.XChatFailedEvents = pending
-		return tc.userLogin.Save(ctx)
+		return tc.saveUserLogin(ctx)
 	})
 	if err != nil {
 		return err
@@ -823,7 +823,15 @@ func (tc *TwitterClient) HandleCursorChange(ctx context.Context) {
 	}
 }
 
+func (tc *TwitterClient) saveUserLogin(ctx context.Context) error {
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
+	return tc.userLogin.Save(ctx)
+}
+
 func (tc *TwitterClient) saveUserLoginState(ctx context.Context) error {
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
 	meta := tc.userLogin.Metadata.(*UserLoginMetadata)
 	if tc.connector.Config.CacheSession {
 		meta.Session = tc.client.GetSession()
@@ -835,8 +843,8 @@ func (tc *TwitterClient) saveUserLoginState(ctx context.Context) error {
 }
 
 func (tc *TwitterClient) saveCookies(ctx context.Context) {
-	tc.cookieLock.Lock()
-	defer tc.cookieLock.Unlock()
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
 	log := zerolog.Ctx(ctx)
 	// A re-login replaces the metadata before it replaces the client.
 	if tc.loggedOut || tc.userLogin.Client != tc || tc.userLogin.Metadata != tc.cookiesMeta {
@@ -866,9 +874,9 @@ func (tc *TwitterClient) IsLoggedIn() bool {
 
 func (tc *TwitterClient) LogoutRemote(ctx context.Context) {
 	log := zerolog.Ctx(ctx)
-	tc.cookieLock.Lock()
+	tc.saveLock.Lock()
 	tc.loggedOut = true
-	tc.cookieLock.Unlock()
+	tc.saveLock.Unlock()
 	err := tc.client.Logout(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to log out")

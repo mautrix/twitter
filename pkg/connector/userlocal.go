@@ -169,7 +169,7 @@ func (tc *TwitterClient) setConversationPinnedLocal(ctx context.Context, convers
 		}
 		meta.PinnedConversationIDs = slices.Delete(meta.PinnedConversationIDs, idx, idx+1)
 	}
-	if err := tc.userLogin.Save(ctx); err != nil {
+	if err := tc.saveUserLogin(ctx); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save local pinned conversation state")
 	}
 }
@@ -245,7 +245,7 @@ func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt
 	if compareIntStrings(evt.SequenceID, meta.PinnedConversationsSequenceID) > 0 {
 		meta.PinnedConversationIDs = pinned
 		meta.PinnedConversationsSequenceID = evt.SequenceID
-		if err := tc.userLogin.Save(ctx); err != nil {
+		if err := tc.saveUserLogin(ctx); err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to save pinned conversations")
 		}
 	}
