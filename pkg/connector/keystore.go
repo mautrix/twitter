@@ -274,13 +274,19 @@ func (ks *userLoginKeyStore) PutOwnSigningKey(ctx context.Context, key *crypto.S
 		return fmt.Errorf("signing key cannot be nil")
 	}
 
+	tc, ok := ks.login.Client.(*TwitterClient)
+	if !ok {
+		return bridgev2.ErrNotLoggedIn
+	}
+
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
 
-	ks.meta.SecretKey = key.DecryptKeyB64
-	ks.meta.SigningKey = key.SigningKeyB64
-	ks.meta.SigningKeyVersion = key.KeyVersion
-	return ks.login.Save(ctx)
+	return tc.saveUserLogin(ctx, func(meta *UserLoginMetadata) {
+		meta.SecretKey = key.DecryptKeyB64
+		meta.SigningKey = key.SigningKeyB64
+		meta.SigningKeyVersion = key.KeyVersion
+	})
 }
 
 func (ks *userLoginKeyStore) GetPublicKey(_ context.Context, _, _ string) (*crypto.PublicKeyInfo, error) {

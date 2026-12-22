@@ -2232,9 +2232,11 @@ func (t *TwitterLogin) submitPINInput(ctx context.Context, input map[string]stri
 			ProfileImageURLHTTPS: profile.AvatarURL,
 		})
 		if ul.UserLogin.RemoteName != updatedProfile.Username || ul.UserLogin.RemoteProfile != *updatedProfile {
-			ul.UserLogin.RemoteName = updatedProfile.Username
-			ul.UserLogin.RemoteProfile = *updatedProfile
-			if err := ul.Save(ctx); err != nil {
+			err := ul.Client.(*TwitterClient).saveUserLogin(ctx, func(*UserLoginMetadata) {
+				ul.UserLogin.RemoteName = updatedProfile.Username
+				ul.UserLogin.RemoteProfile = *updatedProfile
+			})
+			if err != nil {
 				t.User.Log.Warn().Err(err).Msg("Failed to save login profile after syncing avatar")
 			}
 		}
