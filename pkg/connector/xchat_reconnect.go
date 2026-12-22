@@ -527,13 +527,8 @@ func (tc *TwitterClient) deleteExistingXChatPortal(ctx context.Context, item *re
 	if tc.connector == nil || tc.connector.br == nil || tc.userLogin == nil || conversationID == "" {
 		return false, nil
 	}
-	deletedAt, lastMessageAt, deleteSeqID := xchatItemDeleteTimestamps(item)
-	cutoffTS := deletedAt
+	deletedAt, _, deleteSeqID := xchatItemDeleteTimestamps(item)
 	streamOrder := methods.ParseSnowflakeInt(deleteSeqID)
-	if cutoffTS.IsZero() {
-		cutoffTS = lastMessageAt
-		streamOrder = methods.ParseSnowflakeInt(xchatItemMaxSequenceID(item))
-	}
 	portalKeys := []networkid.PortalKey{tc.MakePortalKeyFromID(conversationID)}
 	if restKey, ok := restGroupPortalAliasKey(portalKeys[0]); ok {
 		portalKeys = append(portalKeys, restKey)
@@ -546,14 +541,16 @@ func (tc *TwitterClient) deleteExistingXChatPortal(ctx context.Context, item *re
 		if portal == nil || portal.MXID == "" {
 			continue
 		}
-		if !cutoffTS.IsZero() {
-			newerMessage, err := tc.connector.br.DB.Message.GetFirstNonFakePartAfterTime(ctx, portalKey, cutoffTS)
-			if err != nil {
-				return false, fmt.Errorf("check newer messages before deleting XChat portal %s: %w", conversationID, err)
-			} else if newerMessage != nil {
-				kept = true
-				continue
-			}
+		if deletedAt.IsZero() {
+			kept = true
+			continue
+		}
+		newerMessage, err := tc.connector.br.DB.Message.GetFirstNonFakePartAfterTime(ctx, portalKey, deletedAt)
+		if err != nil {
+			return false, fmt.Errorf("check newer messages before deleting XChat portal %s: %w", conversationID, err)
+		} else if newerMessage != nil {
+			kept = true
+			continue
 		}
 		result := tc.userLogin.QueueRemoteEvent(&simplevent.ChatDelete{
 			EventMeta: simplevent.EventMeta{
@@ -563,7 +560,7 @@ func (tc *TwitterClient) deleteExistingXChatPortal(ctx context.Context, item *re
 					return c.Str("conversation_id", conversationID)
 				},
 				StreamOrder: streamOrder,
-				Timestamp:   cutoffTS,
+				Timestamp:   deletedAt,
 			},
 			OnlyForMe: true,
 		})
