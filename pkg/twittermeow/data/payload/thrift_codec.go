@@ -14,7 +14,15 @@ import (
 // Encode serializes a struct to Thrift binary format using struct tags.
 func Encode(v any) ([]byte, error) {
 	trans := thrift.NewTMemoryBuffer()
-	proto := thrift.NewTBinaryProtocolConf(trans, nil)
+	return encodeWithProtocol(v, trans, thrift.NewTBinaryProtocolConf(trans, nil))
+}
+
+func EncodeCompact(v any) ([]byte, error) {
+	trans := thrift.NewTMemoryBuffer()
+	return encodeWithProtocol(v, trans, thrift.NewTCompactProtocolConf(trans, nil))
+}
+
+func encodeWithProtocol(v any, trans *thrift.TMemoryBuffer, proto thrift.TProtocol) ([]byte, error) {
 	ctx := context.Background()
 
 	rv := reflect.ValueOf(v)
