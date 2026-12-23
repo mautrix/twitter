@@ -398,7 +398,22 @@ func (wls *WebLoginSession) SubmitWebviewLoginAcidResponse(ctx context.Context, 
 		Str("webview_status", status).
 		Int("response_bytes", len(body)).
 		Msg("Captured X login acid response from client webview")
-	return wls.handleUnsupportedJetfuelResponse(ctx, "login_acid", action, parseJetfuelLoginResponse(body))
+	parsed := parseJetfuelLoginResponse(body)
+	if err := parsed.loginError(); err != nil {
+		return nil, err
+	}
+	wls.updateJetfuelState(parsed)
+	if wls.client.IsLoggedIn() || parsed.isComplete() {
+		return &WebLoginResult{Status: WebLoginStatusComplete}, nil
+	}
+	if parsed.hasPath(endpoints.JETFUEL_FINISH_LOGIN_ACID_PATH) {
+		return &WebLoginResult{
+			Status:           WebLoginStatusNeedsText,
+			CurrentSubtaskID: "JetfuelVerification",
+			Challenge:        parsed.verificationChallenge(),
+		}, nil
+	}
+	return wls.handleUnsupportedJetfuelResponse(ctx, "login_acid", action, parsed)
 }
 
 func (wls *WebLoginSession) logUnsupportedJetfuelResponse(
@@ -1208,7 +1223,8 @@ func (jfr jetfuelLoginResponse) verificationAction() string {
 			continue
 		}
 		if strings.Contains(lower, "two_factor") || strings.Contains(lower, "2fa") ||
-			strings.Contains(lower, "challenge") || strings.Contains(lower, "verification") {
+			strings.Contains(lower, "challenge") || strings.Contains(lower, "verification") ||
+			path == endpoints.JETFUEL_FINISH_LOGIN_ACID_PATH {
 			return path
 		}
 	}
@@ -1607,6 +1623,9 @@ func jetfuelChallengeDescription(text string) string {
 }
 
 func (jfr jetfuelLoginResponse) isPhoneNumberChallenge() bool {
+	if jfr.hasPath(endpoints.JETFUEL_FINISH_LOGIN_ACID_PATH) {
+		return false
+	}
 	text := jfr.text()
 	if strings.Contains(text, "verification code") || strings.Contains(text, "authentication code") ||
 		strings.Contains(text, "backup code") || strings.Contains(text, "two-factor code") ||

@@ -91,6 +91,7 @@ const (
 	JETFUEL_LOGIN_ENTER_PASSWORD_PATH   = "/onboarding/web/actions/login_enter_password"
 	JETFUEL_BEGIN_TWO_FACTOR_AUTH_PATH  = "/onboarding/web/actions/begin_two_factor_auth"
 	JETFUEL_FINISH_TWO_FACTOR_AUTH_PATH = "/onboarding/web/actions/finish_two_factor_auth"
+	JETFUEL_FINISH_LOGIN_ACID_PATH      = "/onboarding/web/actions/finish_login_acid"
 
 	PIPELINE_EVENTS_URL = API_BASE_URL + "/live_pipeline/events"
 	PIPELINE_UPDATE_URL = API_BASE_URL + "/1.1/live_pipeline/update_subscriptions"
