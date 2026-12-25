@@ -800,7 +800,7 @@ func (c *Client) GetUsersByIdsForXChat(ctx context.Context, variables *payload.G
 	return makeXChatQueryRequest[response.GetUsersByIdsForXChatResponse](c, ctx, endpoints.GET_USERS_BY_IDS_FOR_XCHAT_URL, variables, "GetUsersByIdsForXChat")
 }
 
-const conversationPageMinInterval = 250 * time.Millisecond
+const conversationPageMinInterval = 500 * time.Millisecond
 
 func (c *Client) waitForConversationPageSlot(ctx context.Context) error {
 	if err := c.checkRateLimit(getRateLimitKey(endpoints.GET_CONVERSATION_PAGE_QUERY_URL)); err != nil {
