@@ -140,7 +140,7 @@ func (tc *TwitterClient) ensurePortalForConversationLocked(ctx context.Context, 
 	}
 
 	// Sync channel (creates portal if needed)
-	latestMessage, err := tc.syncXChatChannel(ctx, item, users)
+	latestMessage, err := tc.syncXChatChannel(ctx, item, users, false)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to sync channel for fetched conversation data")
 		return portal, err
