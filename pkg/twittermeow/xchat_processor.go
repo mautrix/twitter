@@ -22,8 +22,7 @@ import (
 )
 
 // XChatEventHandler processes XChat events.
-// Returns true if the event was successfully handled.
-type XChatEventHandler func(ctx context.Context, evt types.TwitterEvent) bool
+type XChatEventHandler func(ctx context.Context, evt types.TwitterEvent) error
 
 // SequenceIDCallback is called with the sequence ID of each processed event.
 type SequenceIDCallback func(seqID string)
@@ -1424,8 +1423,8 @@ func (p *XChatEventProcessor) emitEvent(ctx context.Context, evt types.TwitterEv
 		return errors.New("xchat event handler is not configured")
 	}
 
-	if !p.eventHandler(ctx, evt) {
-		return fmt.Errorf("xchat event handler rejected %T", evt)
+	if err := p.eventHandler(ctx, evt); err != nil {
+		return fmt.Errorf("xchat event handler rejected %T: %w", evt, err)
 	}
 	return nil
 }

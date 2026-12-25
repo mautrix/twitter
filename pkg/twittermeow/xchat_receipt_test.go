@@ -127,9 +127,9 @@ func TestProcessMessageAndReadEventsUsesParticipantSenderFallback(t *testing.T) 
 
 	processor := newXChatEventProcessor(&Client{Logger: zerolog.Nop()})
 	var got *types.ConversationRead
-	processor.SetEventHandler(func(_ context.Context, evt types.TwitterEvent) bool {
+	processor.SetEventHandler(func(_ context.Context, evt types.TwitterEvent) error {
 		got, _ = evt.(*types.ConversationRead)
-		return true
+		return nil
 	})
 	err = processor.ProcessMessageAndReadEvents(context.Background(), &response.XChatInboxItem{
 		ConversationDetail: response.XChatConversationDetail{
@@ -159,14 +159,14 @@ func TestSnapshotMessagesRespectExistingHistoryBoundary(t *testing.T) {
 	}{{time.Time{}, "", 0}, {time.UnixMilli(200), "2", 1}, {time.UnixMilli(200), "9", 2}} {
 		processor := newXChatEventProcessor(&Client{Logger: zerolog.Nop()})
 		messages, reactions := 0, 0
-		processor.SetEventHandler(func(_ context.Context, evt types.TwitterEvent) bool {
+		processor.SetEventHandler(func(_ context.Context, evt types.TwitterEvent) error {
 			switch evt.(type) {
 			case *types.Message:
 				messages++
 			case *types.MessageReactionCreate:
 				reactions++
 			}
-			return true
+			return nil
 		})
 		item := &response.XChatInboxItem{ConversationDetail: response.XChatConversationDetail{ConversationID: "1:2"}}
 		for i, contents := range []*payload.MessageEntryContents{
