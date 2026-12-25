@@ -130,9 +130,9 @@ func (tc *TwitterClient) syncXChatTrust(
 	trusted *bool,
 	timestamp time.Time,
 	streamOrder int64,
-) bool {
+) error {
 	if trusted == nil {
-		return true
+		return nil
 	}
 	if ctx == nil {
 		ctx = context.TODO()
@@ -141,7 +141,7 @@ func (tc *TwitterClient) syncXChatTrust(
 	portal, err := tc.connector.br.GetPortalByKey(ctx, portalKey)
 	if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get XChat portal for trust update")
-		return false
+		return err
 	}
 	meta, _ := portal.Metadata.(*PortalMetadata)
 	effectiveTrusted := *trusted
@@ -149,14 +149,14 @@ func (tc *TwitterClient) syncXChatTrust(
 		effectiveTrusted = true
 	}
 	if meta != nil && meta.XChatTrusted != nil && *meta.XChatTrusted == effectiveTrusted && portal.MessageRequest == !effectiveTrusted {
-		return true
+		return nil
 	}
 
 	chatInfo := &bridgev2.ChatInfo{}
 	tc.applyXChatTrustToChatInfo(chatInfo, *trusted)
 	if current := bridgev2.GetRemoteEventFromContext(ctx); current != nil && current.GetPortalKey().ID == portalKey.ID {
 		portal.UpdateInfo(ctx, chatInfo, tc.userLogin, nil, timestamp)
-		return true
+		return nil
 	}
 	return tc.queueXChatRemoteEventWithPortalRepair(ctx, conversationID, &simplevent.ChatInfoChange{
 		EventMeta: simplevent.EventMeta{
@@ -269,8 +269,8 @@ func (tc *TwitterClient) syncXChatChannel(ctx context.Context, item *response.XC
 				return latestMessage == nil, nil
 			},
 		})
-		if !xchatRemoteEventHandled(result) {
-			return latestMessage, fmt.Errorf("resync XChat portal: %v", result.Error)
+		if err := xchatRemoteEventError(result); err != nil {
+			return latestMessage, fmt.Errorf("resync XChat portal: %w", err)
 		}
 	}
 

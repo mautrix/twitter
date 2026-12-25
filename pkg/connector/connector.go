@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 
 	"go.mau.fi/util/exsync"
 	"maunium.net/go/mautrix/bridgev2"
@@ -42,8 +43,15 @@ func (tc *TwitterConnector) Init(bridge *bridgev2.Bridge) {
 	tc.br = bridge
 }
 
-func xchatRemoteEventHandled(result bridgev2.EventHandlingResult) bool {
-	return result.Success
+var errXChatRemoteEventRejected = errors.New("remote event was not handled")
+
+func xchatRemoteEventError(result bridgev2.EventHandlingResult) error {
+	if result.Success {
+		return nil
+	} else if result.Error != nil {
+		return result.Error
+	}
+	return errXChatRemoteEventRejected
 }
 
 func (tc *TwitterConnector) Start(_ context.Context) error {

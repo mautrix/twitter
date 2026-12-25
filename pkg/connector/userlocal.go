@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -33,13 +34,13 @@ func (tc *TwitterClient) loginMetadata() *UserLoginMetadata {
 
 // queueUserLocalPortalInfo applies per-user chat state from X to portals that already have rooms.
 // bridgev2 only applies it to existing rooms when mute_only_on_create/tag_only_on_create are off.
-func (tc *TwitterClient) queueUserLocalPortalInfo(ctx context.Context, conversationIDs []string, ts time.Time, info func(conversationID string) *bridgev2.UserLocalPortalInfo) bool {
-	success := true
+func (tc *TwitterClient) queueUserLocalPortalInfo(ctx context.Context, conversationIDs []string, ts time.Time, info func(conversationID string) *bridgev2.UserLocalPortalInfo) error {
+	var errs []error
 	for _, conversationID := range conversationIDs {
 		if !tc.portalHasRoom(ctx, conversationID) {
 			continue
 		}
-		success = tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
+		if err := xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 			EventMeta: simplevent.EventMeta{
 				Type:      bridgev2.RemoteEventChatInfoChange,
 				PortalKey: tc.MakePortalKeyFromID(conversationID),
@@ -48,23 +49,25 @@ func (tc *TwitterClient) queueUserLocalPortalInfo(ctx context.Context, conversat
 			ChatInfoChange: &bridgev2.ChatInfoChange{
 				ChatInfo: &bridgev2.ChatInfo{UserLocal: info(conversationID)},
 			},
-		}).Success && success
+		})); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return success
+	return errors.Join(errs...)
 }
 
-func (tc *TwitterClient) handleXChatMuteChange(ctx context.Context, evt *types.XChatConversationMuteChange) bool {
+func (tc *TwitterClient) handleXChatMuteChange(ctx context.Context, evt *types.XChatConversationMuteChange) error {
 	mutedUntil := bridgev2.Unmuted
 	if evt.Muted {
 		mutedUntil = event.MutedForever
 	}
 	info := &bridgev2.ChatInfo{UserLocal: &bridgev2.UserLocalPortalInfo{MutedUntil: &mutedUntil}}
-	success := true
+	var errs []error
 	for _, conversationID := range evt.ConversationIDs {
 		if !tc.portalHasRoom(ctx, conversationID) {
 			continue
 		}
-		success = tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
+		if err := xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
 			EventMeta: simplevent.EventMeta{
 				Type:      bridgev2.RemoteEventChatResync,
 				PortalKey: tc.MakePortalKeyFromID(conversationID),
@@ -74,9 +77,11 @@ func (tc *TwitterClient) handleXChatMuteChange(ctx context.Context, evt *types.X
 				tc.expectMuteEcho(ctx, portal, evt.Muted)
 				return info, nil
 			},
-		}).Success && success
+		})); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return success
+	return errors.Join(errs...)
 }
 
 func (tc *TwitterClient) expectMuteEcho(ctx context.Context, portal *bridgev2.Portal, muted bool) {
@@ -193,15 +198,15 @@ func (tc *TwitterClient) applyPinAtCreation(ctx context.Context, conversationID 
 }
 
 // handleXChatPinnedConversations diffs a full pinned list from the user metadata against the last applied one.
-func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt *types.XChatPinnedConversations) bool {
+func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt *types.XChatPinnedConversations) error {
 	meta := tc.loginMetadata()
 	if meta == nil {
-		return true
+		return nil
 	}
 	tc.userLocalLock.Lock()
 	if evt.SequenceID == "" || compareIntStrings(evt.SequenceID, meta.PinnedConversationsSequenceID) <= 0 {
 		tc.userLocalLock.Unlock()
-		return true
+		return nil
 	}
 	previous := slices.Clone(meta.PinnedConversationIDs)
 	tc.userLocalLock.Unlock()
@@ -220,9 +225,9 @@ func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt
 			removed = append(removed, conversationID)
 		}
 	}
-	addOK, removeOK := true, true
+	var addErr, removeErr error
 	if pinnedTag := tc.connector.Config.PinnedTag; pinnedTag != "" {
-		addOK = tc.queueUserLocalPortalInfo(ctx, added, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(pinnedTag)}))
+		addErr = tc.queueUserLocalPortalInfo(ctx, added, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(pinnedTag)}))
 		unpinTargets := removed
 		if archiveTag := tc.effectiveArchiveTag(); archiveTag != "" && len(removed) > 0 {
 			unpinTargets = make([]string, 0, len(removed))
@@ -234,10 +239,10 @@ func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt
 				unpinTargets = append(unpinTargets, conversationID)
 			}
 		}
-		removeOK = tc.queueUserLocalPortalInfo(ctx, unpinTargets, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(event.RoomTag(""))}))
+		removeErr = tc.queueUserLocalPortalInfo(ctx, unpinTargets, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: ptr.Ptr(event.RoomTag(""))}))
 	}
-	if !addOK || !removeOK {
-		return false
+	if err := errors.Join(addErr, removeErr); err != nil {
+		return err
 	}
 	tc.userLocalLock.Lock()
 	defer tc.userLocalLock.Unlock()
@@ -250,7 +255,7 @@ func (tc *TwitterClient) handleXChatPinnedConversations(ctx context.Context, evt
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to save pinned conversations")
 		}
 	}
-	return true
+	return nil
 }
 
 func (tc *TwitterClient) effectiveArchiveTag() event.RoomTag {
@@ -261,10 +266,10 @@ func (tc *TwitterClient) effectiveArchiveTag() event.RoomTag {
 	return archiveTag
 }
 
-func (tc *TwitterClient) handleXChatArchiveChange(ctx context.Context, evt *types.XChatConversationArchiveChange) bool {
+func (tc *TwitterClient) handleXChatArchiveChange(ctx context.Context, evt *types.XChatConversationArchiveChange) error {
 	archiveTag := tc.effectiveArchiveTag()
 	if archiveTag == "" {
-		return true
+		return nil
 	}
 	var tag event.RoomTag
 	if evt.Archived {
@@ -278,7 +283,7 @@ func (tc *TwitterClient) handleXChatArchiveChange(ctx context.Context, evt *type
 		conversationIDs = append(conversationIDs, NormalizeConversationID(conversationID))
 	}
 	if len(conversationIDs) == 0 {
-		return true
+		return nil
 	}
 	return tc.queueUserLocalPortalInfo(ctx, conversationIDs, evt.Timestamp, staticUserLocalInfo(&bridgev2.UserLocalPortalInfo{Tag: &tag}))
 }

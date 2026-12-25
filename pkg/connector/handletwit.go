@@ -222,9 +222,9 @@ func (tc *TwitterClient) buildMemberChangeEvent(
 }
 
 // HandleXChatEvent handles events from the XChat websocket processor.
-func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.TwitterEvent) bool {
+func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.TwitterEvent) error {
 	if rawEvt == nil {
-		return true
+		return nil
 	}
 
 	log := tc.userLogin.Log.With().
@@ -257,11 +257,11 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 					Str("conversation_id", evt.ConversationID).
 					Str("required_key_version", requiredKeyVersion).
 					Msg("Failed to ensure portal and key exist before handling XChat edit")
-				return false
+				return err
 			}
 		}
-		if !tc.syncXChatTrust(ctx, evt.ConversationID, evt.Trusted, methods.ParseMsecTimestamp(evt.Time), streamOrder) {
-			return false
+		if err := tc.syncXChatTrust(ctx, evt.ConversationID, evt.Trusted, methods.ParseMsecTimestamp(evt.Time), streamOrder); err != nil {
+			return err
 		}
 
 		txnID := evt.RequestID
@@ -316,11 +316,11 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 					Str("conversation_id", evt.ConversationID).
 					Str("required_key_version", requiredKeyVersion).
 					Msg("Failed to ensure portal and key exist before handling XChat message")
-				return false
+				return err
 			}
 		}
-		if !tc.syncXChatTrust(ctx, evt.ConversationID, evt.Trusted, methods.ParseMsecTimestamp(evt.Time), streamOrder) {
-			return false
+		if err := tc.syncXChatTrust(ctx, evt.ConversationID, evt.Trusted, methods.ParseMsecTimestamp(evt.Time), streamOrder); err != nil {
+			return err
 		}
 
 		txnID := evt.RequestID
@@ -452,10 +452,10 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			ReadUpTo:            readUpTo,
 			ReadUpToStreamOrder: readUpToStreamOrder,
 		})
-		return true
+		return nil
 
 	case *types.MessageDelete:
-		allSuccess := true
+		var errs []error
 		for _, deletedMsg := range evt.Messages {
 			messageDeleteRemoteEvent := &simplevent.MessageRemove{
 				EventMeta: simplevent.EventMeta{
@@ -472,9 +472,11 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				TargetMessage: MakeMessageID(deletedMsg.MessageID),
 				OnlyForMe:     evt.OnlyForMe,
 			}
-			allSuccess = xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(messageDeleteRemoteEvent)) && allSuccess
+			if err := xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(messageDeleteRemoteEvent)); err != nil {
+				errs = append(errs, err)
+			}
 		}
-		return allSuccess
+		return errors.Join(errs...)
 
 	case *types.ConversationDelete:
 		portalKey := tc.MakePortalKeyFromID(evt.ConversationID)
@@ -483,10 +485,10 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			newerMessage, err := tc.connector.br.DB.Message.GetFirstNonFakePartAfterTime(ctx, portalKey, deletedAt)
 			if err != nil {
 				log.Err(err).Msg("Failed to check for messages newer than conversation deletion")
-				return false
+				return err
 			} else if newerMessage != nil {
 				log.Debug().Msg("Ignoring conversation deletion older than a bridged message")
-				return true
+				return nil
 			}
 		}
 		portalDeleteRemoteEvent := &simplevent.ChatDelete{
@@ -502,7 +504,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			OnlyForMe: true,
 		}
 		log.Info().Any("data", evt).Msg("Deleted conversation")
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(portalDeleteRemoteEvent))
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(portalDeleteRemoteEvent))
 
 	case *types.ConversationNameUpdate:
 		if ctx == nil {
@@ -518,7 +520,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			log.Debug().
 				Str("conversation_id", evt.ConversationID).
 				Msg("Failed to decrypt XChat group title change, skipping name update")
-			return true
+			return nil
 		}
 
 		portalUpdateRemoteEvent := &simplevent.ChatInfoChange{
@@ -541,13 +543,13 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				},
 			},
 		}
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(portalUpdateRemoteEvent))
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(portalUpdateRemoteEvent))
 
 	case *types.ConversationAvatarUpdate:
 		chatInfo := &bridgev2.ChatInfo{
 			Avatar: tc.makeGroupAvatar(evt.ConversationID, evt.ConversationAvatarImageHttps, evt.ConversationKeyVersion),
 		}
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 			EventMeta: simplevent.EventMeta{
 				Type:        bridgev2.RemoteEventChatInfoChange,
 				Sender:      tc.MakeEventSender(evt.ByUserID),
@@ -576,7 +578,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				PowerLevel:     ptr.Ptr(level),
 			})
 		}
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 			EventMeta: simplevent.EventMeta{
 				Type:        bridgev2.RemoteEventChatInfoChange,
 				Sender:      tc.MakeEventSender(evt.SenderID),
@@ -591,11 +593,11 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 
 	case *types.ParticipantsJoin:
 		changeEvt := tc.buildMemberChangeEvent(evt.ConversationID, evt.ID, evt.Time, evt.Participants, event.MembershipJoin)
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(changeEvt))
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(changeEvt))
 
 	case *types.ParticipantsLeave:
 		changeEvt := tc.buildMemberChangeEvent(evt.ConversationID, evt.ID, evt.Time, evt.Participants, event.MembershipLeave)
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(changeEvt))
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(changeEvt))
 
 	case *types.XChatConversationMuteChange:
 		return tc.handleXChatMuteChange(ctx, evt)
@@ -607,7 +609,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 		return tc.handleXChatPinnedConversations(ctx, evt)
 
 	case *types.XChatConversationTTLChange:
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(tc.makeXChatDisappearTimerChange(evt)))
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(tc.makeXChatDisappearTimerChange(evt)))
 
 	case *types.XChatTyping:
 		typingType := bridgev2.TypingTypeText
@@ -623,7 +625,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			Timeout: 3 * time.Second,
 			Type:    typingType,
 		})
-		return true
+		return nil
 
 	case *types.XChatUnsupportedMessage:
 		streamOrder := methods.ParseSnowflakeInt(evt.SequenceID)
@@ -631,7 +633,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			if _, err := tc.ensurePortalForConversation(ctx, evt.ConversationID, ""); err != nil {
 				log.Warn().Err(err).Str("conversation_id", evt.ConversationID).
 					Msg("Failed to ensure portal before handling unsupported XChat message")
-				return false
+				return err
 			}
 		}
 		return tc.queueXChatRemoteEventWithPortalRepair(ctx, evt.ConversationID, &simplevent.Message[*types.XChatUnsupportedMessage]{
@@ -654,7 +656,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			Str("conversation_id", evt.ConversationID).
 			Str("new_key_version", evt.NewKeyVersion).
 			Msg("Conversation key changed")
-		return true
+		return nil
 
 	case *types.XChatMessageFailure:
 		log.Warn().
@@ -662,7 +664,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			Str("message_id", evt.MessageID).
 			Int32("failure_type", int32(evt.FailureType)).
 			Msg("Message failure event received")
-		return true
+		return nil
 
 	case *types.ConversationCreate:
 		// Conversation created or became active - ensure portal exists and trigger backfill.
@@ -689,16 +691,16 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			log.Warn().Err(err).
 				Str("conversation_id", evt.ConversationID).
 				Msg("Failed to ensure portal for ConversationCreate event")
-			return false
+			return err
 		}
-		if !tc.syncXChatTrust(
+		if err := tc.syncXChatTrust(
 			ctx,
 			evt.ConversationID,
 			evt.Trusted,
 			methods.ParseMsecTimestamp(evt.Time),
 			methods.ParseSnowflakeInt(evt.ID),
-		) {
-			return false
+		); err != nil {
+			return err
 		}
 
 		// If the portal was just created or doesn't have a room yet, trigger a resync
@@ -709,10 +711,10 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				log.Warn().
 					Str("conversation_id", evt.ConversationID).
 					Msg("Failed to get chat info for ConversationCreate event")
-				return false
+				return errors.New("failed to get chat info for ConversationCreate event")
 			}
 
-			return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
+			return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
 				EventMeta: simplevent.EventMeta{
 					Type:         bridgev2.RemoteEventChatResync,
 					PortalKey:    portalKey,
@@ -726,7 +728,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				},
 			}))
 		}
-		return true
+		return nil
 
 	case *types.TrustConversation:
 		// Conversation was accepted (became trusted) - emit ChatResync to update MessageRequest status
@@ -741,11 +743,11 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			log.Warn().
 				Str("conversation_id", evt.ConversationID).
 				Msg("Failed to get chat info for trusted conversation")
-			return false
+			return errors.New("failed to get chat info for trusted conversation")
 		}
 		tc.applyXChatTrustToChatInfo(chatInfo, true)
 
-		return xchatRemoteEventHandled(tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
+		return xchatRemoteEventError(tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
 			EventMeta: simplevent.EventMeta{
 				Type:         bridgev2.RemoteEventChatResync,
 				PortalKey:    tc.MakePortalKeyFromID(evt.ConversationID),
@@ -760,7 +762,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 		log.Debug().
 			Type("event_data_type", rawEvt).
 			Msg("Received unhandled XChat event")
-		return true
+		return nil
 	}
 }
 
