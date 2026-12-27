@@ -138,8 +138,9 @@ func (tc *TwitterConnector) LoadUserLogin(ctx context.Context, login *bridgev2.U
 }
 
 const (
-	sessionMaxTimeSinceSave = 24 * time.Hour
-	sessionMaxTimeSinceInit = 48 * time.Hour
+	sessionMaxTimeSinceSave        = 24 * time.Hour
+	sessionMaxTimeSinceInit        = 48 * time.Hour
+	restrictedMessagesPageRetryCap = 15 * time.Minute
 )
 
 func (tc *TwitterClient) Connect(ctx context.Context) {
@@ -256,6 +257,7 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 	} else {
 		// Load messages page to initialize session (populates cookies, tokens, etc.).
 		retryDelay := time.Second
+		restrictedRetryDelay := time.Minute
 		restricted := false
 		for {
 			_, err := tc.client.LoadMessagesPage(ctx)
@@ -291,22 +293,28 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 			if twittermeow.IsAuthError(err) {
 				restricted = true
 				log.Err(err).
-					Dur("retry_in", retryDelay).
+					Dur("retry_in", restrictedRetryDelay).
 					Msg("Account restricted while loading messages page, retrying")
 				tc.noteXChatRuntime(runtimeGen, twittermeow.XChatSocketBadCredentials, err)
-			} else {
-				retryLog := log.Error().Err(err).
-					Dur("retry_in", retryDelay).
-					Bool("cloudflare_challenge", errors.Is(err, twittermeow.ErrCloudflareChallenge)).
-					Strs("cookie_names", tc.client.GetCookieNames()).
-					Bool("has_cached_session", meta.Session != nil)
-				if meta.Session != nil {
-					retryLog.
-						Time("session_ts", meta.Session.LastSaved).
-						Time("session_init_ts", meta.Session.InitializedAt).
-						Int("session_cache_version", meta.Session.CacheVersion)
+				if !waitForXChatInboxRetry(ctx, restrictedRetryDelay) {
+					return
 				}
-				retryLog.Msg("Failed to load messages page, retrying")
+				restrictedRetryDelay = min(restrictedRetryDelay*2, restrictedMessagesPageRetryCap)
+				continue
+			}
+			retryLog := log.Error().Err(err).
+				Dur("retry_in", retryDelay).
+				Bool("cloudflare_challenge", errors.Is(err, twittermeow.ErrCloudflareChallenge)).
+				Strs("cookie_names", tc.client.GetCookieNames()).
+				Bool("has_cached_session", meta.Session != nil)
+			if meta.Session != nil {
+				retryLog.
+					Time("session_ts", meta.Session.LastSaved).
+					Time("session_init_ts", meta.Session.InitializedAt).
+					Int("session_cache_version", meta.Session.CacheVersion)
+			}
+			retryLog.Msg("Failed to load messages page, retrying")
+			if !restricted {
 				tc.userLogin.BridgeState.Send(status.BridgeState{
 					StateEvent: status.StateTransientDisconnect,
 					Error:      "twitter-load-error",
@@ -1055,7 +1063,7 @@ func authErrorCode(err error) status.BridgeStateErrorCode {
 
 func authErrorUserAction(err error) status.BridgeStateUserAction {
 	if isAccountRestrictedError(err) {
-		return status.UserActionRestart
+		return status.UserActionOpenNative
 	}
 	return ""
 }

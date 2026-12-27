@@ -1,6 +1,8 @@
 package connector
 
 import (
+	"errors"
+
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
@@ -121,9 +123,9 @@ func (tc *TwitterClient) sendRuntimeState(state status.BridgeState) {
 
 func (tc *TwitterClient) runtimeBridgeStateLocked() status.BridgeState {
 	if tc.xchatLink.auth || tc.pollingLink.auth {
-		err := tc.pollingLink.err
-		if tc.xchatLink.auth {
-			err = tc.xchatLink.err
+		err := tc.xchatLink.err
+		if !tc.xchatLink.auth || (tc.pollingLink.auth && errors.Is(tc.pollingLink.err, twittermeow.ErrCouldNotAuthenticate) && !errors.Is(tc.xchatLink.err, twittermeow.ErrCouldNotAuthenticate)) {
+			err = tc.pollingLink.err
 		}
 		state := status.BridgeState{
 			StateEvent: status.StateBadCredentials,
