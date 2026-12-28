@@ -176,6 +176,52 @@ func xchatUserProfileQuality(user *types.User) int {
 	return quality
 }
 
+func xchatMemberUser(r response.XChatMemberResult) (string, *types.User) {
+	if r.MemberResults == nil {
+		return "", nil
+	}
+	userID, user := xchatUserFromResult(*r.MemberResults)
+	if userID == "" {
+		userID = strings.TrimSpace(r.ID)
+		if user != nil {
+			user.IDStr = userID
+		}
+	}
+	return userID, user
+}
+
+func userAvatarURL(user *types.User) string {
+	if user == nil {
+		return ""
+	}
+	if user.ProfileImageURL != "" {
+		return user.ProfileImageURL
+	}
+	return user.ProfileImageURLHTTPS
+}
+
+func userProfileChanged(cached, merged *types.User) bool {
+	if !hasCompleteXChatUserProfile(merged) {
+		return false
+	}
+	return cached == nil ||
+		cached.Name != merged.Name ||
+		cached.ScreenName != merged.ScreenName ||
+		userAvatarURL(cached) != userAvatarURL(merged)
+}
+
+func (tc *TwitterClient) updateGhostUserInfo(ctx context.Context, userID string, user *types.User) {
+	if userID == "" || !hasCompleteXChatUserProfile(user) {
+		return
+	}
+	ghost, err := tc.connector.br.GetGhostByID(ctx, MakeUserID(userID))
+	if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Str("user_id", userID).Msg("Failed to get ghost by ID for user info update")
+		return
+	}
+	ghost.UpdateInfo(ctx, tc.connector.wrapUserInfo(tc.client, user))
+}
+
 func mergeXChatUser(users map[string]*types.User, userID string, user *types.User) *types.User {
 	existing := users[userID]
 	if userID == "" || user == nil {
@@ -186,6 +232,13 @@ func mergeXChatUser(users map[string]*types.User, userID string, user *types.Use
 		return user
 	}
 	if hasCompleteXChatUserProfile(user) {
+		if userAvatarURL(user) == "" && userAvatarURL(existing) != "" {
+			merged := *user
+			merged.ProfileImageURL = existing.ProfileImageURL
+			merged.ProfileImageURLHTTPS = existing.ProfileImageURLHTTPS
+			users[userID] = &merged
+			return &merged
+		}
 		users[userID] = user
 		return user
 	}
@@ -274,16 +327,21 @@ func (tc *TwitterClient) fetchUsersByIDAndCache(ctx context.Context, ids []strin
 			return err
 		}
 
+		var updates map[string]*types.User
 		tc.userCacheLock.Lock()
 		for _, r := range resp.Data.GetMemberResults.Results {
-			if r.MemberResults == nil {
-				continue
-			}
-			userID, user := xchatUserFromResult(*r.MemberResults)
+			userID, user := xchatMemberUser(r)
 			if userID == "" || user == nil {
 				continue
 			}
-			mergeXChatUser(tc.userCache, userID, user)
+			cached := tc.userCache[userID]
+			merged := mergeXChatUser(tc.userCache, userID, user)
+			if cached != nil && userProfileChanged(cached, merged) {
+				if updates == nil {
+					updates = make(map[string]*types.User)
+				}
+				updates[userID] = merged
+			}
 		}
 		unresolved := 0
 		for _, userID := range batch {
@@ -292,6 +350,9 @@ func (tc *TwitterClient) fetchUsersByIDAndCache(ctx context.Context, ids []strin
 			}
 		}
 		tc.userCacheLock.Unlock()
+		for userID, update := range updates {
+			tc.updateGhostUserInfo(ctx, userID, update)
+		}
 		if unresolved > 0 {
 			profileErrs = append(profileErrs, fmt.Errorf("GetUsersByIdsForXChat did not return complete profiles for %d of %d users", unresolved, len(batch)))
 		}
@@ -490,15 +551,17 @@ func (tc *TwitterConnector) wrapUserInfo(cli *twittermeow.Client, user *types.Us
 	if user == nil {
 		return nil
 	}
-	avatarURL := user.ProfileImageURL
-	if avatarURL == "" {
-		avatarURL = user.ProfileImageURLHTTPS
+	info := &bridgev2.UserInfo{}
+	if user.Name != "" {
+		info.Name = ptr.Ptr(tc.Config.FormatDisplayname(user.ScreenName, user.Name))
 	}
-	return &bridgev2.UserInfo{
-		Name:        ptr.Ptr(tc.Config.FormatDisplayname(user.ScreenName, user.Name)),
-		Avatar:      makeAvatar(cli, avatarURL),
-		Identifiers: []string{fmt.Sprintf("twitter:%s", user.ScreenName)},
+	if avatarURL := userAvatarURL(user); avatarURL != "" {
+		info.Avatar = makeAvatar(cli, avatarURL)
 	}
+	if user.ScreenName != "" {
+		info.Identifiers = []string{fmt.Sprintf("twitter:%s", user.ScreenName)}
+	}
+	return info
 }
 
 func makeAvatar(cli *twittermeow.Client, avatarURL string) *bridgev2.Avatar {

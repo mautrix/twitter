@@ -48,9 +48,11 @@ func (tc *TwitterClient) ResolveIdentifier(ctx context.Context, identifier strin
 		return nil, fmt.Errorf("failed to get ghost from Twitter User ID: %w", err)
 	}
 
+	merged := tc.cacheUserForID(resolvedUser.IDStr, &resolvedUser)
 	resp := &bridgev2.ResolveIdentifierResponse{
-		Ghost:  ghost,
-		UserID: MakeUserID(resolvedUser.IDStr),
+		Ghost:    ghost,
+		UserID:   MakeUserID(resolvedUser.IDStr),
+		UserInfo: tc.connector.wrapUserInfo(tc.client, merged),
 	}
 	if startChat {
 		resp.Chat, err = tc.createDMWithUser(ctx, resolvedUser.IDStr)

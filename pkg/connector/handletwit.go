@@ -1050,7 +1050,6 @@ func (tc *TwitterClient) updateTwitterUserInfo(ctx context.Context, inbox *respo
 	if inbox == nil || inbox.Users == nil {
 		return
 	}
-	log := zerolog.Ctx(ctx)
 
 	updates := make(map[string]*types.User)
 
@@ -1058,19 +1057,14 @@ func (tc *TwitterClient) updateTwitterUserInfo(ctx context.Context, inbox *respo
 	for userID, user := range inbox.Users {
 		cached := tc.userCache[userID]
 		merged := mergeXChatUser(tc.userCache, userID, user)
-		if merged != nil && (cached == nil || cached.Name != merged.Name || cached.ScreenName != merged.ScreenName || cached.ProfileImageURLHTTPS != merged.ProfileImageURLHTTPS) {
+		if userProfileChanged(cached, merged) {
 			updates[userID] = merged
 		}
 	}
 	tc.userCacheLock.Unlock()
 
 	for userID, update := range updates {
-		ghost, err := tc.connector.br.GetGhostByID(ctx, MakeUserID(userID))
-		if err != nil {
-			log.Debug().Err(err).Str("user_id", userID).Msg("Failed to get ghost by ID for user info update")
-			continue
-		}
-		ghost.UpdateInfo(ctx, tc.connector.wrapUserInfo(tc.client, update))
+		tc.updateGhostUserInfo(ctx, userID, update)
 	}
 }
 

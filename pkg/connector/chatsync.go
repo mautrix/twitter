@@ -927,7 +927,11 @@ func (tc *TwitterClient) resyncDMBlock(ctx context.Context, portal *bridgev2.Por
 		return
 	}
 	tc.dmBlockResyncLast.Store(portal.PortalKey, now)
-	go tc.syncDMBlock(context.WithoutCancel(ctx), portal)
+	bgCtx := context.WithoutCancel(ctx)
+	if tc.connector.br.BackgroundCtx != nil {
+		bgCtx = zerolog.Ctx(ctx).WithContext(tc.connector.br.BackgroundCtx)
+	}
+	go tc.syncDMBlock(bgCtx, portal)
 }
 
 func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Portal) {
@@ -943,7 +947,14 @@ func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Porta
 		return
 	}
 	for _, r := range resp.Data.GetMemberResults.Results {
-		if r.ID != otherUserID || r.MemberResults == nil || r.MemberResults.Result == nil || r.MemberResults.Result.ChatPermissions == nil {
+		if r.ID != otherUserID || r.MemberResults == nil {
+			continue
+		}
+		if userID, user := xchatMemberUser(r); userID == otherUserID && user != nil {
+			merged := tc.cacheUserForID(userID, user)
+			tc.updateGhostUserInfo(ctx, userID, merged)
+		}
+		if r.MemberResults.Result == nil || r.MemberResults.Result.ChatPermissions == nil {
 			continue
 		}
 		blocked := r.MemberResults.Result.ChatPermissions.DMBlocking
