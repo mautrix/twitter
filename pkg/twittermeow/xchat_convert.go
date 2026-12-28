@@ -341,6 +341,18 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 			}
 		}
 
+		if att.Jetfuel != nil {
+			if jetfuelURL := strings.TrimSpace(ptr.Val(att.Jetfuel.Url)); jetfuelURL != "" {
+				converted.Card = &types.AttachmentCard{
+					BindingValues: types.AttachmentCardBinding{
+						CardURL: types.AttachmentCardBindingValue{
+							StringValue: jetfuelURL,
+						},
+					},
+				}
+			}
+		}
+
 		converted.XChatKind = xchatAttachmentKind(att)
 
 		switch {
