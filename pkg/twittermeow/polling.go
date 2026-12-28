@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	minPollingInterval    = 60 * time.Second
-	pollingIntervalJitter = 60 * time.Second
+	minPollingInterval         = 60 * time.Second
+	pollingIntervalJitter      = 60 * time.Second
+	pollingRestrictedThreshold = 3
 )
 
 func nextPollingInterval() time.Duration {
@@ -67,6 +68,8 @@ func (pc *PollingClient) doPoll(ctx context.Context, gen uint64) {
 	defer tick.Stop()
 	log := zerolog.Ctx(ctx)
 	var failing bool
+	var reportedFailure bool
+	var restrictedStreak int
 	backoffInterval := minPollingInterval / 2
 	for {
 		select {
@@ -86,10 +89,20 @@ func (pc *PollingClient) doPoll(ctx context.Context, gen uint64) {
 		} else if err != nil {
 			log.Err(err).Msg("Failed to poll for updates")
 			authError := IsAuthError(err)
-			pc.client.eventHandler(&types.PollingError{Error: err, IsAuth: authError, Gen: gen}, nil)
+			permanent := errors.Is(err, ErrCouldNotAuthenticate) || errors.Is(err, ErrNotActive)
+			if authError {
+				restrictedStreak++
+			} else if restrictedStreak < pollingRestrictedThreshold || errors.Is(err, errEventHandlerFailed) {
+				restrictedStreak = 0
+			}
+			restrictedActive := restrictedStreak >= pollingRestrictedThreshold
+			if permanent || (authError && restrictedActive) || (!authError && (!restrictedActive || errors.Is(err, ErrOverCapacity))) {
+				reportedFailure = true
+				pc.client.eventHandler(&types.PollingError{Error: err, IsAuth: authError, Gen: gen}, nil)
+			}
 			// Code 32 is permanent, and code 141 disables legacy DM polling for X Chat-only accounts.
 			// Restricted accounts keep backing off until a poll succeeds.
-			if errors.Is(err, ErrCouldNotAuthenticate) || errors.Is(err, ErrNotActive) {
+			if permanent {
 				return
 			}
 			failing = true
@@ -101,8 +114,12 @@ func (pc *PollingClient) doPoll(ctx context.Context, gen uint64) {
 			continue
 		} else if failing {
 			failing = false
-			pc.client.eventHandler(&types.PollingError{Gen: gen}, nil)
+			restrictedStreak = 0
 			backoffInterval = minPollingInterval / 2
+			if reportedFailure {
+				reportedFailure = false
+				pc.client.eventHandler(&types.PollingError{Gen: gen}, nil)
+			}
 		}
 		tick.Reset(nextPollingInterval())
 	}
