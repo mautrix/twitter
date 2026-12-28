@@ -1,9 +1,12 @@
 package twittermeow
 
 import (
+	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.mau.fi/util/ptr"
@@ -16,7 +19,12 @@ import (
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/methods"
 )
 
-const maxXChatAttachments = 20
+const (
+	maxXChatAttachments      = 20
+	maxXChatCashtagTickers   = 3
+	xchatCashtagChartPath    = "/i/jf/cards/finance/cashtagChart"
+	xchatCashtagSearchPrefix = "https://x.com/search?q="
+)
 
 // convertXChatMessageToTwitterMessage converts an XChat MessageEvent with decrypted contents to a types.Message.
 // keyVersion is the conversation key version attached to the message, if any.
@@ -49,7 +57,7 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 		attachments = attachments[:maxXChatAttachments]
 	}
 	if len(attachments) > 0 {
-		msgData.Attachments = convertXChatAttachments(evt, attachments)
+		msgData.Attachments = convertXChatAttachments(evt, attachments, msgData.Text)
 		if len(msgData.Attachments) > 0 {
 			msgData.Attachment = msgData.Attachments[0]
 		}
@@ -61,10 +69,11 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 				linkURL = attachment.Tweet.ExpandedURL
 			}
 			if linkURL != "" && !strings.Contains(msgData.Text, linkURL) {
-				if msgData.Text != "" {
-					msgData.Text += "\n"
+				if strings.TrimSpace(msgData.Text) == "" {
+					msgData.Text = linkURL
+				} else {
+					msgData.Text += "\n" + linkURL
 				}
-				msgData.Text += linkURL
 			}
 		}
 		msgData.OriginalAttachments = attachments
@@ -241,7 +250,7 @@ func convertXChatEntities(entities []*payload.RichTextEntity) *types.Entities {
 }
 
 // convertXChatAttachments converts XChat MessageAttachments to ordered types.Attachments.
-func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.MessageAttachment) []*types.Attachment {
+func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.MessageAttachment, msgText string) []*types.Attachment {
 	result := make([]*types.Attachment, 0, len(attachments))
 	var mce *payload.MessageCreateEvent
 	if evt != nil && evt.Detail != nil {
@@ -261,7 +270,8 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 		position++
 
 		converted := &types.Attachment{}
-		if att.Media != nil {
+		switch {
+		case att.Media != nil:
 			media := att.Media
 			legacyURL := ptr.Val(media.LegacyMediaUrlHttps)
 			if legacyURL == "" {
@@ -305,15 +315,11 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 				info.Type = "photo"
 				converted.Photo = &info
 			}
-		}
-
-		if att.Post != nil {
+		case att.Post != nil:
 			converted.Tweet = &types.AttachmentTweet{
 				ExpandedURL: ptr.Val(att.Post.PostUrl),
 			}
-		}
-
-		if att.Url != nil {
+		case att.Url != nil:
 			// URL attachments are typically cards
 			converted.Card = &types.AttachmentCard{
 				BindingValues: types.AttachmentCardBinding{
@@ -329,15 +335,22 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 			if att.Url.BannerImageMediaHashKey != nil {
 				converted.URLBannerMediaHashKey = ptr.Val(att.Url.BannerImageMediaHashKey.MediaHashKey)
 			}
-		}
-
-		if att.UnifiedCard != nil {
-			converted.Card = &types.AttachmentCard{
-				BindingValues: types.AttachmentCardBinding{
-					CardURL: types.AttachmentCardBindingValue{
-						StringValue: ptr.Val(att.UnifiedCard.Url),
-					},
-				},
+		case att.UnifiedCard != nil:
+			converted.Card = newXChatURLCard(ptr.Val(att.UnifiedCard.Url))
+		case att.Money != nil:
+		case att.Jetfuel != nil:
+			if parsed, jetfuelURL, ok := parseXChatWebURL(ptr.Val(att.Jetfuel.Url)); ok {
+				if isXChatCashtagChartURL(parsed) {
+					searchURL, coveredByText := xchatCashtagSearchURL(parsed, msgText)
+					if coveredByText {
+						continue
+					}
+					if searchURL != "" {
+						converted.Card = newXChatURLCard(searchURL)
+					}
+				} else {
+					converted.Card = newXChatURLCard(jetfuelURL)
+				}
 			}
 		}
 
@@ -354,6 +367,161 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 	}
 
 	return result
+}
+
+func newXChatURLCard(rawURL string) *types.AttachmentCard {
+	return &types.AttachmentCard{
+		BindingValues: types.AttachmentCardBinding{
+			CardURL: types.AttachmentCardBindingValue{
+				StringValue: rawURL,
+			},
+		},
+	}
+}
+
+func parseXChatWebURL(rawURL string) (*url.URL, string, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 {
+		return nil, "", false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Hostname() == "" {
+		return nil, "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, "", false
+	}
+	return parsed, trimmed, true
+}
+
+func isXChatCashtagChartURL(parsed *url.URL) bool {
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	if !isDomainOrSubdomain(host, "x.com") && !isDomainOrSubdomain(host, "twitter.com") {
+		return false
+	}
+	return strings.EqualFold(path.Clean(parsed.EscapedPath()), xchatCashtagChartPath)
+}
+
+func xchatCashtagSearchURL(parsed *url.URL, msgText string) (string, bool) {
+	seen := make(map[string]struct{}, maxXChatCashtagTickers)
+	var terms []string
+	var total int
+	for pair := range strings.SplitSeq(parsed.RawQuery, "&") {
+		key, rawVal, ok := strings.Cut(pair, "=")
+		if !ok {
+			continue
+		}
+		unescapedKey, err := url.QueryUnescape(key)
+		if err != nil || !strings.EqualFold(unescapedKey, "tickers") {
+			continue
+		}
+		val, err := url.QueryUnescape(rawVal)
+		if err != nil {
+			continue
+		}
+		for part := range strings.SplitSeq(val, ",") {
+			ticker := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(part), "$"))
+			if ticker == "" {
+				continue
+			}
+			var dedupeKey, queryTerm string
+			if chain, contract, hasColon := strings.Cut(ticker, ":"); hasColon {
+				chain = strings.ToUpper(strings.TrimSpace(chain))
+				contract = strings.TrimSpace(contract)
+				if chain == "" || contract == "" {
+					continue
+				}
+				queryTerm = chain + ":" + contract
+				if isEVMContract(contract) {
+					dedupeKey = chain + ":" + strings.ToLower(contract)
+				} else {
+					dedupeKey = queryTerm
+				}
+			} else {
+				dedupeKey = strings.ToUpper(ticker)
+				queryTerm = "$" + dedupeKey
+			}
+			if _, exists := seen[dedupeKey]; exists {
+				continue
+			}
+			seen[dedupeKey] = struct{}{}
+			total++
+			if !textMentionsCashtag(msgText, dedupeKey) {
+				terms = append(terms, queryTerm)
+			}
+			if total >= maxXChatCashtagTickers {
+				break
+			}
+		}
+		if total >= maxXChatCashtagTickers {
+			break
+		}
+	}
+	if total == 0 {
+		return "", strings.TrimSpace(msgText) != ""
+	}
+	if len(terms) == 0 {
+		return "", true
+	}
+	return xchatCashtagSearchPrefix + url.QueryEscape(strings.Join(terms, " OR ")), false
+}
+
+func isEVMContract(contract string) bool {
+	return len(contract) > 2 && contract[0] == '0' && (contract[1] == 'x' || contract[1] == 'X')
+}
+
+func textMentionsCashtag(text, ticker string) bool {
+	if text == "" || ticker == "" {
+		return false
+	}
+	if _, contract, hasColon := strings.Cut(ticker, ":"); hasColon {
+		if isEVMContract(contract) {
+			return containsBoundedWord(strings.ToLower(text), strings.ToLower(contract))
+		}
+		return containsBoundedWord(text, contract)
+	}
+	return containsBoundedWord(strings.ToUpper(text), "$"+strings.ToUpper(ticker))
+}
+
+func containsBoundedWord(haystack, needle string) bool {
+	for offset := 0; offset < len(haystack); {
+		idx := strings.Index(haystack[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(needle)
+		beforeOK := start == 0
+		if !beforeOK {
+			prev, _ := utf8.DecodeLastRuneInString(haystack[:start])
+			beforeOK = !isCashtagWordRune(prev)
+		}
+		afterOK := end == len(haystack)
+		if !afterOK {
+			next, _ := utf8.DecodeRuneInString(haystack[end:])
+			if next == '.' {
+				if end+1 == len(haystack) {
+					afterOK = true
+				} else {
+					afterDot, _ := utf8.DecodeRuneInString(haystack[end+1:])
+					afterOK = !isCashtagWordRune(afterDot)
+				}
+			} else {
+				afterOK = !isCashtagWordRune(next)
+			}
+		}
+		if beforeOK && afterOK {
+			return true
+		}
+		_, width := utf8.DecodeRuneInString(haystack[start:])
+		offset = start + max(width, 1)
+	}
+	return false
+}
+
+func isCashtagWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || r == '_' || r == '$'
 }
 
 func xchatAttachmentKind(att *payload.MessageAttachment) string {
