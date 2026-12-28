@@ -19,6 +19,7 @@ import (
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/methods"
 )
@@ -203,6 +204,212 @@ type xchatForwardCatchupOptions struct {
 
 type xchatForwardPageFetcher func(context.Context, string, int) (*parsedXChatPage, error)
 
+type xchatBundledBackfill struct {
+	item      *response.XChatInboxItem
+	fullInbox bool
+}
+
+func xchatInboxItemEncodedEvents(item *response.XChatInboxItem) []string {
+	if item == nil {
+		return nil
+	}
+	encoded := make([]string, 0, len(item.LatestMessageEvents)+len(item.EncodedMessageEvents))
+	encoded = append(encoded, item.LatestMessageEvents...)
+	encoded = append(encoded, item.EncodedMessageEvents...)
+	return encoded
+}
+
+func portalCanPaginateBackwards(portal *bridgev2.Portal) bool {
+	return portal != nil && portal.Bridge != nil && portal.Bridge.Config != nil && portal.Bridge.Config.Backfill.Queue.AnyEnabled()
+}
+
+func (tc *TwitterClient) canUseBundledXChatItem(
+	ctx context.Context,
+	portal *bridgev2.Portal,
+	conversationID string,
+	item *response.XChatInboxItem,
+	inboxExhausted bool,
+) bool {
+	var unreadThreshold time.Duration
+	if !inboxExhausted {
+		if !portalCanPaginateBackwards(portal) {
+			return false
+		}
+		unreadThreshold = time.Duration(portal.Bridge.Config.Backfill.UnreadHoursThreshold) * time.Hour
+		if unreadThreshold <= 0 {
+			return false
+		}
+	}
+	for _, enc := range item.LatestConversationKeyChangeEvents {
+		evt, err := twittermeow.DecodeMessageEvent(enc)
+		if err != nil || !normalizeXChatBackfillEventConversation(evt, conversationID) ||
+			evt.Detail == nil || evt.Detail.ConversationKeyChangeEvent == nil {
+			return false
+		}
+		if err := tc.storeConversationKeyFromChangeEvent(ctx, evt, evt.Detail.ConversationKeyChangeEvent); err != nil {
+			return false
+		}
+	}
+	encodedEvents := xchatInboxItemEncodedEvents(item)
+	seenSeqIDs := make(map[string]struct{}, len(encodedEvents))
+	events := make([]*payload.MessageEvent, 0, len(encodedEvents))
+	for _, enc := range encodedEvents {
+		evt, err := twittermeow.DecodeMessageEvent(enc)
+		if err != nil || !normalizeXChatBackfillEventConversation(evt, conversationID) || evt.Detail == nil {
+			return false
+		}
+		if seqID := ptr.Val(evt.SequenceId); seqID != "" {
+			if _, seen := seenSeqIDs[seqID]; seen {
+				continue
+			}
+			seenSeqIDs[seqID] = struct{}{}
+		}
+		if evt.Detail.ConversationKeyChangeEvent != nil {
+			if err := tc.storeConversationKeyFromChangeEvent(ctx, evt, evt.Detail.ConversationKeyChangeEvent); err != nil {
+				return false
+			}
+			continue
+		}
+		events = append(events, evt)
+	}
+	var msgCount int
+	var newestTS time.Time
+	for _, evt := range events {
+		if evt.Detail.MessageCreateEvent == nil {
+			continue
+		}
+		msg, ts, _, skipReason := tc.decodeXChatMessageCreateForBackfill(ctx, conversationID, evt)
+		if skipReason == xchatSkipReasonNewEncryption {
+			if ptr.Val(evt.SequenceId) == "" {
+				continue
+			}
+			ts = methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
+		} else if msg == nil {
+			if skipReason == xchatSkipReasonKeyMissing || isCriticalXChatBackfillSkip(skipReason) {
+				return false
+			}
+			continue
+		} else {
+			msgID := msg.SequenceID
+			if msgID == "" {
+				msgID = msg.ID
+			}
+			if ts.IsZero() && msg.Time != "" {
+				ts = methods.ParseMsecTimestamp(msg.Time)
+			}
+			if ts.IsZero() && msgID != "" {
+				ts = methods.ParseSnowflake(msgID)
+			}
+		}
+		msgCount++
+		if ts.After(newestTS) {
+			newestTS = ts
+		}
+	}
+	if inboxExhausted {
+		return true
+	}
+	return msgCount > 0 && !newestTS.IsZero() && time.Since(newestTS) > unreadThreshold
+}
+
+func (tc *TwitterClient) xchatItemReadUpTo(item *response.XChatInboxItem, messages []*bridgev2.BackfillMessage) time.Time {
+	if tc.userLogin == nil || item == nil || len(messages) == 0 {
+		return time.Time{}
+	}
+	ownUserID := ParseUserLoginID(tc.userLogin.ID)
+	var readUpTo time.Time
+	for _, readEvt := range item.LatestReadEventsPerParticipant {
+		if readEvt.LatestMarkConversationReadEvent == "" {
+			continue
+		}
+		evt, err := twittermeow.DecodeMessageEvent(readEvt.LatestMarkConversationReadEvent)
+		if err != nil || evt.Detail == nil || evt.Detail.MarkConversationReadEvent == nil {
+			continue
+		}
+		senderID := ptr.Val(evt.SenderId)
+		if senderID == "" {
+			senderID = readEvt.ParticipantID.RestID
+		}
+		if senderID != ownUserID {
+			continue
+		}
+		read := evt.Detail.MarkConversationReadEvent
+		var candidate time.Time
+		if seenSeqID := ptr.Val(read.SeenUntilSequenceId); seenSeqID != "" {
+			for i := len(messages) - 1; i >= 0; i-- {
+				if compareIntStrings(ParseMessageID(messages[i].ID), seenSeqID) <= 0 {
+					candidate = messages[i].Timestamp
+					break
+				}
+			}
+		} else if read.SeenAtMillis != nil && *read.SeenAtMillis > 0 {
+			candidate = time.UnixMilli(*read.SeenAtMillis)
+		}
+		if candidate.After(readUpTo) {
+			readUpTo = candidate
+		}
+	}
+	return readUpTo
+}
+
+func (tc *TwitterClient) buildBundledXChatInitialBackfill(
+	ctx context.Context,
+	portal *bridgev2.Portal,
+	conversationID string,
+	bundle xchatBundledBackfill,
+	count int,
+	allowNotifiableFallback bool,
+) *bridgev2.FetchMessagesResponse {
+	item := bundle.item
+	encodedEvents := xchatInboxItemEncodedEvents(item)
+	parsed := tc.parseXChatPage(ctx, portal, conversationID, "", response.XChatConversationPage{
+		EncodedMessageEvents:               encodedEvents,
+		MissingConversationKeyChangeEvents: item.LatestConversationKeyChangeEvents,
+		HasMore:                            item.HasMore,
+	}, nil, false)
+	notifiableFallback := false
+	if allowNotifiableFallback && len(parsed.messages) == 0 && item.LatestNotifiableMessageCreateEvent != "" {
+		fallback := tc.parseXChatPage(ctx, portal, conversationID, "", response.XChatConversationPage{
+			EncodedMessageEvents:               []string{item.LatestNotifiableMessageCreateEvent},
+			MissingConversationKeyChangeEvents: item.LatestConversationKeyChangeEvents,
+			HasMore:                            item.HasMore,
+		}, nil, false)
+		if len(fallback.messages) > 0 {
+			parsed = fallback
+			notifiableFallback = true
+		}
+	}
+
+	msgs := parsed.messages
+	hasMore := item.HasMore || !bundle.fullInbox
+	cursor := parsed.nextCursor
+	if count > 0 && len(msgs) > count {
+		msgs = msgs[len(msgs)-count:]
+		hasMore = true
+		cursor = ParseMessageID(msgs[0].ID)
+		notifiableFallback = false
+	}
+
+	resp := &bridgev2.FetchMessagesResponse{
+		Forward:  true,
+		Messages: msgs,
+		ReadUpTo: tc.xchatItemReadUpTo(item, msgs),
+	}
+	dedupeUndecryptableNotices(ctx, portal, resp)
+	if !notifiableFallback && cursor != "" {
+		if hasMore {
+			resp.Cursor = networkid.PaginationCursor(cursor)
+			resp.HasMore = true
+			resp.UpdateBackfillTask = true
+		} else if len(resp.Messages) > 0 {
+			resp.Cursor = networkid.PaginationCursor(restFallbackCursorPrefix + cursor)
+			resp.HasMore = true
+			resp.UpdateBackfillTask = true
+		}
+	}
+	return resp
+}
+
 // fetchXChatForwardCatchup fills gaps of messages newer than the anchor, e.g. ones
 // missed while the bridge was disconnected. GetConversationPage only paginates from
 // newest to oldest, so this walks pages backwards from the top until it passes the
@@ -216,6 +423,18 @@ func (tc *TwitterClient) fetchXChatForwardCatchup(ctx context.Context, conversat
 			count = pageSize
 		}
 	}
+	var bundle xchatBundledBackfill
+	var hasBundle bool
+	if fetchParams.AnchorMessage == nil {
+		bundle, hasBundle = fetchParams.BundledData.(xchatBundledBackfill)
+		hasBundle = hasBundle && bundle.item != nil
+		if hasBundle {
+			inboxExhausted := bundle.fullInbox && !bundle.item.HasMore
+			if tc.canUseBundledXChatItem(ctx, fetchParams.Portal, conversationID, bundle.item, inboxExhausted) {
+				return tc.buildBundledXChatInitialBackfill(ctx, fetchParams.Portal, conversationID, bundle, count, false), nil
+			}
+		}
+	}
 	maxPages := int(math.Ceil(float64(count) / float64(pageSize)))
 	resp, err := fetchXChatForwardCatchupPages(ctx, conversationID, fetchParams.AnchorMessage, xchatForwardCatchupOptions{
 		PageSize:    count,
@@ -224,8 +443,25 @@ func (tc *TwitterClient) fetchXChatForwardCatchup(ctx context.Context, conversat
 	}, func(ctx context.Context, cursor string, pageSize int) (*parsedXChatPage, error) {
 		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage, true)
 	})
+	if err != nil {
+		if fetchParams.AnchorMessage == nil && hasBundle && ctx.Err() == nil {
+			bundledResp := tc.buildBundledXChatInitialBackfill(ctx, fetchParams.Portal, conversationID, bundle, count, true)
+			if len(bundledResp.Messages) > 0 {
+				zerolog.Ctx(ctx).Warn().
+					Err(err).
+					Str("conversation_id", conversationID).
+					Int("message_count", len(bundledResp.Messages)).
+					Msg("Failed fetching initial XChat forward backfill, using bundled inbox messages")
+				return bundledResp, nil
+			}
+		}
+		return nil, err
+	}
+	if fetchParams.AnchorMessage == nil && hasBundle && resp != nil {
+		resp.ReadUpTo = tc.xchatItemReadUpTo(bundle.item, resp.Messages)
+	}
 	dedupeUndecryptableNotices(ctx, fetchParams.Portal, resp)
-	return resp, err
+	return resp, nil
 }
 
 // fetchCompleteXChatForwardCatchup is used for automatic gap repair. Unlike a
@@ -453,7 +689,10 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		return nil, err
 	}
 
-	page := resp.Data.GetConversationPage
+	return tc.parseXChatPage(ctx, portal, conversationID, minSeqID, resp.Data.GetConversationPage, anchor, forward), nil
+}
+
+func (tc *TwitterClient) parseXChatPage(ctx context.Context, portal *bridgev2.Portal, conversationID, minSeqID string, page response.XChatConversationPage, anchor *database.Message, forward bool) *parsedXChatPage {
 	result := &parsedXChatPage{
 		messages:          make([]*bridgev2.BackfillMessage, 0, len(page.EncodedMessageEvents)),
 		pageHasMore:       page.HasMore,
@@ -497,11 +736,18 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 	skipReasonCounts := make(map[string]int)
 
 	events := make([]*payload.MessageEvent, 0, len(page.EncodedMessageEvents))
+	seenEventSeqIDs := make(map[string]struct{}, len(page.EncodedMessageEvents))
 	for _, enc := range page.EncodedMessageEvents {
 		evt, err := twittermeow.DecodeMessageEvent(enc)
 		if err != nil || !normalizeXChatBackfillEventConversation(evt, conversationID) {
 			result.decodeFailedCount++
 			continue
+		}
+		if seqID := ptr.Val(evt.SequenceId); seqID != "" {
+			if _, seen := seenEventSeqIDs[seqID]; seen {
+				continue
+			}
+			seenEventSeqIDs[seqID] = struct{}{}
 		}
 		advanceCursor(ptr.Val(evt.SequenceId))
 		advanceOldestEventTimestamp(ptr.Val(evt.CreatedAtMsec))
@@ -629,7 +875,7 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		Time("oldest_event_ts", result.oldestEventTS).
 		Msg("XChat backfill page parsed")
 
-	return result, nil
+	return result
 }
 
 func ensureRESTFallbackCursor(resp *bridgev2.FetchMessagesResponse) *bridgev2.FetchMessagesResponse {
