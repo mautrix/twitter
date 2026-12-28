@@ -199,7 +199,7 @@ func (tc *TwitterClient) queueXChatRemoteEventWithPortalRepair(
 	ctx context.Context,
 	conversationID string,
 	evt bridgev2.RemoteEvent,
-) bool {
+) error {
 	failedRoomID := ""
 	if ctx != nil {
 		portal, portalErr := tc.connector.br.GetExistingPortalByKey(ctx, tc.MakePortalKeyFromID(conversationID))
@@ -208,26 +208,27 @@ func (tc *TwitterClient) queueXChatRemoteEventWithPortalRepair(
 		}
 	}
 	result := tc.userLogin.QueueRemoteEvent(evt)
-	if xchatRemoteEventHandled(result) {
-		return true
+	err := xchatRemoteEventError(result)
+	if err == nil {
+		return nil
 	}
 	if ctx == nil || failedRoomID == "" || ctx.Value(ensurePortalContextKey{}) != nil || !isStalePortalMembershipError(result.Error) {
-		return false
+		return err
 	}
 
 	log := zerolog.Ctx(ctx).With().Str("conversation_id", conversationID).Logger()
 	log.Warn().Msg("Recreating stale XChat portal room after Matrix membership failure")
 	if err := tc.recreateStaleXChatPortal(ctx, conversationID, failedRoomID); err != nil {
 		log.Warn().Err(err).Msg("Failed to recreate stale XChat portal room")
-		return false
+		return err
 	}
 
 	result = tc.userLogin.QueueRemoteEvent(evt)
-	if !xchatRemoteEventHandled(result) {
-		log.Warn().Err(result.Error).Msg("XChat event failed after recreating stale portal room")
-		return false
+	if err := xchatRemoteEventError(result); err != nil {
+		log.Warn().Err(err).Msg("XChat event failed after recreating stale portal room")
+		return err
 	}
-	return true
+	return nil
 }
 
 func (tc *TwitterClient) getEnsurePortalLock(conversationID string) *sync.Mutex {
