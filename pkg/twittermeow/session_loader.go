@@ -44,7 +44,7 @@ type CachedSession struct {
 	variableIndexes *[4]int
 }
 
-func (c *Client) loadPage(ctx context.Context, url string) error {
+func (c *Client) loadPage(ctx context.Context, url string, requireAuth bool) error {
 	mainPageURL, err := neturl.Parse(url)
 	if err != nil {
 		return fmt.Errorf("failed to parse URL %q: %w", url, err)
@@ -75,6 +75,9 @@ func (c *Client) loadPage(ctx context.Context, url string) error {
 	mainPageHTML := string(mainPageRespBody)
 	if methods.ParseCountry(mainPageHTML) == "" && isAccountAccessHTML(mainPageHTML) {
 		return ErrAccountAccessRequired
+	}
+	if requireAuth && !c.IsLoggedIn() {
+		return errSessionExpired
 	}
 	if c.cookies.IsCookieEmpty(cookies.XGuestID) {
 		c.Logger.Err(errCookieGuestIDNotFound).Msg("No GuestID found in response headers")

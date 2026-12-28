@@ -23,7 +23,7 @@ type CurrentUserProfile struct {
 }
 
 func (c *Client) Login(ctx context.Context) error {
-	err := c.loadPage(ctx, endpoints.BASE_LOGIN_URL)
+	err := c.loadPage(ctx, endpoints.BASE_LOGIN_URL, false)
 	if err != nil {
 		return err
 	}

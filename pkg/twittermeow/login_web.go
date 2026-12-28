@@ -134,7 +134,7 @@ func (wls *WebLoginSession) Start(ctx context.Context) (*WebLoginResult, error) 
 
 func (wls *WebLoginSession) startOCF(ctx context.Context) (*WebLoginResult, error) {
 	wls.backend = webLoginBackendOCF
-	if err := wls.client.loadPage(ctx, endpoints.BASE_FLOW_LOGIN_URL); err != nil {
+	if err := wls.client.loadPage(ctx, endpoints.BASE_FLOW_LOGIN_URL, false); err != nil {
 		return nil, fmt.Errorf("failed to load x login page: %w", err)
 	}
 	if err := wls.client.activateGuest(ctx); err != nil {
