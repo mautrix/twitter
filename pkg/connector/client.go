@@ -593,6 +593,16 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 			}
 			session := tc.client.GetSession()
 			hasPollingCursor := session != nil && session.PollingCursor != ""
+			if !hasPollingCursor && errors.Is(err, twittermeow.ErrOverCapacity) && ctx.Err() == nil {
+				if cursor, seedErr := tc.seedRESTPollingCursor(ctx, gen); seedErr == nil && cursor != "" {
+					hasPollingCursor = true
+				} else if errors.Is(seedErr, twittermeow.ErrNotActive) || errors.Is(seedErr, twittermeow.ErrCouldNotAuthenticate) {
+					tc.HandlePollingEvent(&types.PollingError{Error: seedErr, IsAuth: twittermeow.IsAuthError(seedErr), Gen: gen}, nil)
+					return
+				} else if seedErr != nil && ctx.Err() == nil {
+					log.Warn().Err(seedErr).Msg("Failed to seed REST polling cursor after initial inbox over capacity")
+				}
+			}
 			log.Warn().
 				Err(err).
 				Dur("retry_in", retryDelay).
