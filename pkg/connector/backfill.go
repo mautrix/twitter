@@ -866,13 +866,11 @@ func (tc *TwitterClient) fetchRESTMessages(
 
 	resp, err := tc.client.FetchConversationContext(ctx, restConvID, &reqQuery, payload.CONTEXT_FETCH_DM_CONVERSATION_HISTORY)
 	if err != nil {
-		var twitterErr twittermeow.TwitterError
-		// Treat "conversation doesn't exist" as terminal for this backfill task.
-		if errors.As(err, &twitterErr) && twitterErr.Code == 279 {
+		if errors.Is(err, twittermeow.ErrConversationDoesntExist) || errors.Is(err, twittermeow.ErrClientNotPermitted) {
 			log.Warn().
+				Err(err).
 				Str("conversation_id", restConvID).
-				Int("twitter_error_code", twitterErr.Code).
-				Msg("REST backfill conversation not found, marking task complete")
+				Msg("REST backfill conversation inaccessible, marking task complete")
 			return &bridgev2.FetchMessagesResponse{
 				Messages: []*bridgev2.BackfillMessage{},
 				HasMore:  false,
