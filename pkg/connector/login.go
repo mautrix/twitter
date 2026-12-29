@@ -42,7 +42,6 @@ import (
 	"go.mau.fi/mautrix-twitter/pkg/juiceboxgo"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	twitCookies "go.mau.fi/mautrix-twitter/pkg/twittermeow/cookies"
-	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/endpoints"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
@@ -1270,16 +1269,6 @@ func (t *TwitterLogin) selectRegisteredJuiceboxKey(ctx context.Context, data *re
 	})
 }
 
-func validateRecoveredKey(name, key string) error {
-	if key == "" {
-		return nil
-	}
-	if _, err := crypto.ParsePrivateKeyScalar(key); err != nil {
-		return fmt.Errorf("recovered invalid %s: %w", name, err)
-	}
-	return nil
-}
-
 func handleRecoverPasscodeError(err error) (*bridgev2.LoginStep, error, bool) {
 	var recoverErr *juiceboxgo.RecoverError
 	if !errors.As(err, &recoverErr) {
@@ -2156,13 +2145,6 @@ func (t *TwitterLogin) submitPINInput(ctx context.Context, input map[string]stri
 	t.SecretKey = keys.SecretKey
 	t.SigningKey = keys.SigningKey
 	t.SigningKeyVersion = signingKeyVersion
-
-	if err := validateRecoveredKey("secret key", t.SecretKey); err != nil {
-		return nil, err
-	}
-	if err := validateRecoveredKey("signing key", t.SigningKey); err != nil {
-		return nil, err
-	}
 
 	meta := &UserLoginMetadata{
 		Cookies:           t.Cookies,
