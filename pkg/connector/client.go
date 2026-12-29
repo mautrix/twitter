@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -44,8 +45,9 @@ type TwitterClient struct {
 
 	userLogin *bridgev2.UserLogin
 
-	userCache     map[string]*types.User
-	userCacheLock sync.RWMutex
+	userCache          map[string]*types.User
+	userCacheFetchedAt map[string]time.Time
+	userCacheLock      sync.RWMutex
 
 	participantCache map[string][]types.Participant
 
@@ -53,10 +55,15 @@ type TwitterClient struct {
 
 	ensurePortalLocks sync.Map
 
-	pollingChatResyncLast sync.Map
-	pollingCursorResetGen atomic.Uint64
-	dmBlockResyncLast     sync.Map
-	dmKeyCreateFailed     sync.Map
+	pollingChatResyncLast  sync.Map
+	pollingCursorResetGen  atomic.Uint64
+	dmBlockResyncLast      sync.Map
+	groupProfileResyncLast sync.Map
+	dmKeyCreateFailed      sync.Map
+
+	ghostRefreshLock  sync.Mutex
+	ghostRefreshQueue exmaps.Set[string]
+	ghostRefreshWake  chan struct{}
 
 	userLocalLock     sync.Mutex
 	pendingMuteEchoes map[networkid.PortalID][]bool
@@ -86,12 +93,15 @@ var _ bridgev2.NetworkAPI = (*TwitterClient)(nil)
 
 func NewTwitterClient(login *bridgev2.UserLogin, connector *TwitterConnector, client *twittermeow.Client) *TwitterClient {
 	tc := &TwitterClient{
-		connector:        connector,
-		client:           client,
-		userLogin:        login,
-		cookiesMeta:      login.Metadata.(*UserLoginMetadata),
-		userCache:        make(map[string]*types.User),
-		participantCache: make(map[string][]types.Participant),
+		connector:          connector,
+		client:             client,
+		userLogin:          login,
+		cookiesMeta:        login.Metadata.(*UserLoginMetadata),
+		userCache:          make(map[string]*types.User),
+		userCacheFetchedAt: make(map[string]time.Time),
+		participantCache:   make(map[string][]types.Participant),
+		ghostRefreshQueue:  exmaps.Set[string]{},
+		ghostRefreshWake:   make(chan struct{}, 1),
 	}
 	client.SetXChatEventHandler(tc.HandleXChatEvent)
 	client.SetEventHandler(tc.HandlePollingEvent, tc.HandleStreamEvent, tc.HandleCursorChange)
@@ -168,11 +178,15 @@ func (tc *TwitterClient) startConnect(ctx context.Context, connect func(context.
 
 func (tc *TwitterClient) getConnectCtx() context.Context {
 	tc.connectLock.Lock()
-	defer tc.connectLock.Unlock()
-	if tc.connectCtx == nil {
-		return context.Background()
+	ctx := tc.connectCtx
+	tc.connectLock.Unlock()
+	if ctx != nil {
+		return ctx
 	}
-	return tc.connectCtx
+	if tc.connector != nil && tc.connector.br != nil && tc.connector.br.BackgroundCtx != nil {
+		return tc.connector.br.BackgroundCtx
+	}
+	return context.Background()
 }
 
 func (tc *TwitterClient) cancelConnect() {
@@ -579,6 +593,8 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		Int("items", catchupResult.Items).
 		Msg("Finished fetching XChat inbox")
 
+	go tc.ghostRefreshLoop(ctx)
+
 	go func(gen uint64) {
 		retryDelay := time.Minute
 		pollingStarted := false
@@ -632,10 +648,11 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 
 	tc.userCacheLock.RLock()
 	selfUser := tc.userCache[currentUserID]
+	selfFetchedAt := tc.userCacheFetchedAt[currentUserID]
 	tc.userCacheLock.RUnlock()
 	var remoteProfile *status.RemoteProfile
 	if selfUser != nil {
-		remoteProfile = tc.makeXChatRemoteProfile(ctx, selfUser)
+		remoteProfile = tc.makeXChatRemoteProfile(ctx, selfUser, selfFetchedAt)
 	}
 
 	// Serialize final user-login changes with reconnect catch-up. Page
@@ -679,8 +696,8 @@ func waitForXChatInboxRetry(ctx context.Context, delay time.Duration) bool {
 }
 
 // makeXChatRemoteProfile creates a RemoteProfile from XChat user data.
-func (tc *TwitterClient) makeXChatRemoteProfile(ctx context.Context, user *types.User) *status.RemoteProfile {
-	avatarMXC := tc.syncOwnAvatarFromUser(ctx, user)
+func (tc *TwitterClient) makeXChatRemoteProfile(ctx context.Context, user *types.User, fetchedAt time.Time) *status.RemoteProfile {
+	avatarMXC := tc.syncOwnAvatarFromUser(ctx, user, fetchedAt)
 	return &status.RemoteProfile{
 		Username: user.ScreenName,
 		Name:     user.Name,
@@ -688,7 +705,7 @@ func (tc *TwitterClient) makeXChatRemoteProfile(ctx context.Context, user *types
 	}
 }
 
-func (tc *TwitterClient) syncOwnAvatarFromUser(ctx context.Context, user *types.User) id.ContentURIString {
+func (tc *TwitterClient) syncOwnAvatarFromUser(ctx context.Context, user *types.User, fetchedAt time.Time) id.ContentURIString {
 	if user == nil || user.IDStr == "" {
 		return ""
 	}
@@ -700,7 +717,9 @@ func (tc *TwitterClient) syncOwnAvatarFromUser(ctx context.Context, user *types.
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get own ghost by ID for avatar sync")
 		return ""
 	}
-	ownGhost.UpdateInfo(ctx, tc.connector.wrapUserInfo(tc.client, user))
+	if userInfo := tc.wrapUserInfoIfNewer(ctx, user.IDStr, user, fetchedAt); userInfo != nil {
+		ownGhost.UpdateInfo(ctx, userInfo)
+	}
 	return ownGhost.AvatarMXC
 }
 
@@ -880,6 +899,7 @@ func (tc *TwitterClient) saveCookies(ctx context.Context) {
 }
 
 func (tc *TwitterClient) Disconnect() {
+	tc.clearGhostRefreshQueue()
 	tc.cancelConnect()
 	tc.client.Disconnect()
 }
@@ -915,13 +935,23 @@ func (tc *TwitterClient) FullReconnect() {
 
 // Must be called with userCacheLock held.
 func (tc *TwitterClient) collectAndCacheUserResults(results []response.XChatUserResult) []string {
-	var missingIDs []string
+	fetchedAt := time.Now()
+	fetched := make(map[string]*types.User, len(results))
+	seen := make([]string, 0, len(results))
+	seenSet := make(exmaps.Set[string], len(results))
 	for _, p := range results {
 		userID, user := xchatUserFromResult(p)
 		if userID == "" {
 			continue
 		}
-		cached := mergeXChatUser(tc.userCache, userID, user)
+		if seenSet.Add(userID) {
+			seen = append(seen, userID)
+		}
+		mergeXChatUser(fetched, userID, user)
+	}
+	var missingIDs []string
+	for _, userID := range seen {
+		cached := tc.mergeUserCacheLocked(userID, fetched[userID], fetchedAt, false)
 		if !hasCompleteXChatUserProfile(cached) {
 			missingIDs = append(missingIDs, userID)
 		}
@@ -935,10 +965,12 @@ func (tc *TwitterClient) cacheUsersFromItem(item *response.XChatInboxItem) []str
 	tc.userCacheLock.Lock()
 	defer tc.userCacheLock.Unlock()
 
-	missingIDs := tc.collectAndCacheUserResults(item.ConversationDetail.ParticipantsResults)
-	missingIDs = append(missingIDs, tc.collectAndCacheUserResults(item.ConversationDetail.GroupMembersResults)...)
-	missingIDs = append(missingIDs, tc.collectAndCacheUserResults(item.ConversationDetail.GroupAdminsResults)...)
-	return missingIDs
+	detail := item.ConversationDetail
+	all := make([]response.XChatUserResult, 0, len(detail.ParticipantsResults)+len(detail.GroupMembersResults)+len(detail.GroupAdminsResults))
+	all = append(all, detail.ParticipantsResults...)
+	all = append(all, detail.GroupMembersResults...)
+	all = append(all, detail.GroupAdminsResults...)
+	return tc.collectAndCacheUserResults(all)
 }
 
 // HandleConversationDataRefresh is called when conversation data is fetched on-demand.
@@ -1015,19 +1047,12 @@ func (tc *TwitterClient) HandleConversationDataRefresh(ctx context.Context, conv
 		}
 	}
 
+	tc.cacheUsersFromItem(item)
+
 	// Fetch missing users via API
 	if err := tc.ensureUsersInCacheByID(ctx, missingIDs); err != nil {
 		log.Warn().Err(err).Msg("Failed to fetch missing users for conversation data refresh")
 	}
-
-	// Pull missing users from cache
-	tc.userCacheLock.RLock()
-	for _, id := range missingIDs {
-		if u := tc.userCache[id]; hasXChatUserDisplayInfo(u) {
-			users[id] = u
-		}
-	}
-	tc.userCacheLock.RUnlock()
 
 	log.Debug().
 		Int("users_count", len(users)).

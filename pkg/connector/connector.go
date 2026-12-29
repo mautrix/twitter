@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"sync"
 
 	"go.mau.fi/util/exsync"
 	"maunium.net/go/mautrix/bridgev2"
@@ -32,6 +33,7 @@ type TwitterConnector struct {
 	directMedia bool
 
 	groupPortalLocks exsync.KeyedMutex[networkid.PortalKey]
+	ghostMetaLock    sync.RWMutex
 }
 
 var _ bridgev2.NetworkConnector = (*TwitterConnector)(nil)

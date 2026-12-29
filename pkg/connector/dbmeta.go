@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.mau.fi/util/exerrors"
+	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix/bridgev2/database"
 
@@ -39,11 +40,17 @@ func (tc *TwitterConnector) GetDBMetaTypes() database.MetaTypes {
 		Message: func() any {
 			return &MessageMetadata{}
 		},
-		Ghost: nil,
+		Ghost: func() any {
+			return &GhostMetadata{}
+		},
 		UserLogin: func() any {
 			return &UserLoginMetadata{}
 		},
 	}
+}
+
+type GhostMetadata struct {
+	LastSync jsontime.Unix `json:"last_sync,omitzero"`
 }
 
 // PortalMetadata stores per-conversation data in the portal.

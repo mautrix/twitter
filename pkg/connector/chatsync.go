@@ -376,23 +376,31 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 	}
 
 	memberMap := make(bridgev2.ChatMemberMap, len(memberByID))
+	now := time.Now()
 	for _, restID := range memberOrder {
 		p := memberByID[restID]
 		_, bestUser := xchatUserFromResult(p)
+		var fetchedAt time.Time
+		if hasCompleteXChatUserProfile(bestUser) {
+			fetchedAt = now
+		}
 		if users != nil {
-			if candidate := users[p.RestID]; xchatUserProfileQuality(candidate) > xchatUserProfileQuality(bestUser) {
-				bestUser = candidate
+			if candidate := users[p.RestID]; candidate != nil {
+				var candidateAt time.Time
+				if hasCompleteXChatUserProfile(candidate) {
+					candidateAt = now
+				}
+				bestUser, fetchedAt = preferBetterUser(bestUser, fetchedAt, candidate, candidateAt)
 			}
 		}
 		tc.userCacheLock.RLock()
-		if candidate := tc.userCache[p.RestID]; xchatUserProfileQuality(candidate) > xchatUserProfileQuality(bestUser) {
-			bestUser = candidate
-		}
+		cached, cachedAt := tc.userCache[p.RestID], tc.userCacheFetchedAt[p.RestID]
 		tc.userCacheLock.RUnlock()
-		var userInfo *bridgev2.UserInfo
-		if hasXChatUserDisplayInfo(bestUser) {
-			userInfo = tc.connector.wrapUserInfo(tc.client, bestUser)
+		bestUser, fetchedAt = preferBetterUser(bestUser, fetchedAt, cached, cachedAt)
+		if hasCompleteXChatUserProfile(cached) && !cachedAt.IsZero() {
+			bestUser, fetchedAt = cached, cachedAt
 		}
+		userInfo := tc.wrapUserInfoIfNewer(ctx, p.RestID, bestUser, fetchedAt)
 		log.Debug().
 			Str("rest_id", p.RestID).
 			Bool("has_result", p.Result != nil).
@@ -919,7 +927,7 @@ func (tc *TwitterClient) conversationToChatInfo(ctx context.Context, conv *types
 const dmBlockResyncInterval = 10 * time.Minute
 
 func (tc *TwitterClient) resyncDMBlock(ctx context.Context, portal *bridgev2.Portal) {
-	if portal.RoomType != database.RoomTypeDM {
+	if portal == nil || portal.RoomType != database.RoomTypeDM || tc.client == nil || !tc.client.IsLoggedIn() {
 		return
 	}
 	now := time.Now()
@@ -927,14 +935,10 @@ func (tc *TwitterClient) resyncDMBlock(ctx context.Context, portal *bridgev2.Por
 		return
 	}
 	tc.dmBlockResyncLast.Store(portal.PortalKey, now)
-	bgCtx := context.WithoutCancel(ctx)
-	if tc.connector.br.BackgroundCtx != nil {
-		bgCtx = zerolog.Ctx(ctx).WithContext(tc.connector.br.BackgroundCtx)
-	}
-	go tc.syncDMBlock(bgCtx, portal)
+	go tc.syncDMBlock(zerolog.Ctx(ctx).WithContext(tc.getConnectCtx()), portal, now)
 }
 
-func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Portal) {
+func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Portal, startedAt time.Time) {
 	otherUserID := dmOtherUserID(portal.ID, ParseUserLoginID(tc.userLogin.ID))
 	if otherUserID == "" {
 		return
@@ -943,24 +947,35 @@ func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Porta
 	wasBlocked := portal.UserBlocked
 	resp, err := tc.client.GetUsersByIdsForXChat(ctx, payload.NewGetUsersByIdsForXChatVariables([]string{otherUserID}))
 	if err != nil {
-		tc.userLogin.Log.Warn().Err(err).Str("portal_id", string(portal.ID)).Msg("Failed to fetch DM block status")
+		if ctx.Err() != nil {
+			tc.dmBlockResyncLast.CompareAndDelete(portal.PortalKey, startedAt)
+		} else {
+			tc.userLogin.Log.Warn().Err(err).Str("portal_id", string(portal.ID)).Msg("Failed to fetch DM block status")
+		}
 		return
 	}
+	syncedAt := time.Now()
+	fetched := make(map[string]*types.User, 1)
+	var blocked *bool
 	for _, r := range resp.Data.GetMemberResults.Results {
-		if r.ID != otherUserID || r.MemberResults == nil {
+		userID, user := xchatMemberUser(r)
+		if userID != otherUserID {
 			continue
 		}
-		if userID, user := xchatMemberUser(r); userID == otherUserID && user != nil {
-			merged := tc.cacheUserForID(userID, user)
-			tc.updateGhostUserInfo(ctx, userID, merged)
+		if user != nil {
+			mergeXChatUser(fetched, otherUserID, user)
 		}
-		if r.MemberResults.Result == nil || r.MemberResults.Result.ChatPermissions == nil {
-			continue
+		if r.MemberResults != nil && r.MemberResults.Result != nil && r.MemberResults.Result.ChatPermissions != nil && r.MemberResults.Result.ChatPermissions.DMBlocking != nil {
+			blocked = r.MemberResults.Result.ChatPermissions.DMBlocking
 		}
-		blocked := r.MemberResults.Result.ChatPermissions.DMBlocking
-		if blocked == nil || *blocked == wasBlocked {
-			continue
-		}
+	}
+	if user := fetched[otherUserID]; hasXChatUserDisplayInfo(user) {
+		tc.cacheUserForID(otherUserID, user, syncedAt, true)
+		tc.updateGhostUserInfo(ctx, otherUserID, user, syncedAt)
+	} else {
+		tc.markGhostSynced(ctx, otherUserID, syncedAt)
+	}
+	if blocked != nil && *blocked != wasBlocked {
 		tc.userLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 			EventMeta: simplevent.EventMeta{
 				Type:      bridgev2.RemoteEventChatInfoChange,
@@ -971,6 +986,53 @@ func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Porta
 				ChatInfo: &bridgev2.ChatInfo{UserBlocked: blocked},
 			},
 		})
+	}
+}
+
+func (tc *TwitterClient) resyncGroupGhostProfiles(ctx context.Context, portal *bridgev2.Portal) {
+	if portal == nil || portal.MXID == "" || tc.client == nil || !tc.client.IsLoggedIn() {
+		return
+	}
+	now := time.Now()
+	if last, ok := tc.groupProfileResyncLast.Load(portal.PortalKey); ok && now.Sub(last.(time.Time)) < dmBlockResyncInterval {
+		return
+	}
+	tc.groupProfileResyncLast.Store(portal.PortalKey, now)
+	go tc.syncGroupGhostProfiles(zerolog.Ctx(ctx).WithContext(tc.getConnectCtx()), portal, now)
+}
+
+func (tc *TwitterClient) syncGroupGhostProfiles(ctx context.Context, portal *bridgev2.Portal, startedAt time.Time) {
+	if ctx.Err() != nil || tc.client == nil || !tc.client.IsLoggedIn() {
+		tc.groupProfileResyncLast.CompareAndDelete(portal.PortalKey, startedAt)
+		return
+	}
+	members, err := tc.connector.br.Matrix.GetMembers(ctx, portal.MXID)
+	if err != nil {
+		tc.groupProfileResyncLast.CompareAndDelete(portal.PortalKey, startedAt)
+		if ctx.Err() == nil {
+			zerolog.Ctx(ctx).Debug().Err(err).Stringer("portal_key", portal.PortalKey).Msg("Failed to get room members for ghost profile refresh")
+		}
+		return
+	}
+	for mxid, member := range members {
+		if ctx.Err() != nil {
+			tc.groupProfileResyncLast.CompareAndDelete(portal.PortalKey, startedAt)
+			return
+		}
+		if member == nil || member.Membership != event.MembershipJoin {
+			continue
+		}
+		ghostID, ok := tc.connector.br.Matrix.ParseGhostMXID(mxid)
+		if !ok {
+			continue
+		}
+		ghost, err := tc.connector.br.GetExistingGhostByID(ctx, ghostID)
+		if err != nil || ghost == nil {
+			continue
+		}
+		if tc.isGhostProfileStale(ghost) {
+			tc.enqueueGhostRefresh(ParseUserID(ghost.ID))
+		}
 	}
 }
 

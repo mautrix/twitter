@@ -989,8 +989,8 @@ func (tc *TwitterClient) handlePollingMessage(
 		}
 	} else if tc.shouldAttemptPollingChatResync(evt.ConversationID, now) {
 		chatInfo := tc.getOrFetchChatInfoForPolling(ctx, evt.ConversationID, inbox)
-		if !tc.isDMChatInfoComplete(chatInfo) {
-			isDM, _, memberCount, missingUserInfo := tc.getDMChatInfoCompleteness(chatInfo)
+		if !tc.isDMChatInfoComplete(ctx, chatInfo) {
+			isDM, _, memberCount, missingUserInfo := tc.getDMChatInfoCompleteness(ctx, chatInfo)
 			log.Debug().
 				Bool("chat_info_nil", chatInfo == nil).
 				Bool("is_dm", isDM).
@@ -1051,20 +1051,21 @@ func (tc *TwitterClient) updateTwitterUserInfo(ctx context.Context, inbox *respo
 		return
 	}
 
+	syncedAt := time.Now()
 	updates := make(map[string]*types.User)
 
 	tc.userCacheLock.Lock()
 	for userID, user := range inbox.Users {
 		cached := tc.userCache[userID]
-		merged := mergeXChatUser(tc.userCache, userID, user)
-		if userProfileChanged(cached, merged) {
-			updates[userID] = merged
+		merged := tc.mergeUserCacheLocked(userID, user, syncedAt, true)
+		if userProfileChanged(cached, merged) && hasXChatUserDisplayInfo(user) {
+			updates[userID] = user
 		}
 	}
 	tc.userCacheLock.Unlock()
 
 	for userID, update := range updates {
-		tc.updateGhostUserInfo(ctx, userID, update)
+		tc.updateGhostUserInfo(ctx, userID, update, syncedAt)
 	}
 }
 

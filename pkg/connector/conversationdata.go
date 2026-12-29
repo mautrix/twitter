@@ -85,14 +85,6 @@ func (tc *TwitterClient) fetchConversationData(ctx context.Context, conversation
 			Msg("Failed to prefetch users for XChat conversation data")
 	}
 
-	tc.userCacheLock.RLock()
-	for _, id := range missingIDs {
-		if u := tc.userCache[id]; hasXChatUserDisplayInfo(u) {
-			users[id] = u
-		}
-	}
-	tc.userCacheLock.RUnlock()
-
 	return &data, users, nil
 }
 

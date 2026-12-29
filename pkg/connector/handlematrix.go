@@ -1000,7 +1000,11 @@ func (tc *TwitterClient) HandleMatrixViewingChat(ctx context.Context, chat *brid
 	conversationID := ""
 	if chat.Portal != nil {
 		conversationID = ParsePortalID(chat.Portal.ID)
-		tc.resyncDMBlock(ctx, chat.Portal)
+		if chat.Portal.RoomType == database.RoomTypeDM {
+			tc.resyncDMBlock(ctx, chat.Portal)
+		} else {
+			tc.resyncGroupGhostProfiles(ctx, chat.Portal)
+		}
 	}
 	tc.client.SetActiveConversation(ConvertConversationIDToRESTAPI(conversationID))
 	return nil
