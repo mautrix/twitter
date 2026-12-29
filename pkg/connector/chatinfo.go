@@ -43,6 +43,7 @@ import (
 
 const (
 	minGhostSyncInterval        = 1 * time.Hour
+	namelessGhostSyncInterval   = 5 * time.Minute
 	ghostLastSyncSaveInterval   = 30 * time.Minute
 	ghostRefreshBatchWait       = 5 * time.Second
 	ghostRefreshInterBatchDelay = 500 * time.Millisecond
@@ -89,9 +90,8 @@ func (tc *TwitterClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost)
 	if userID == "" {
 		return nil, nil
 	}
-	stale := tc.isGhostProfileStale(ghost)
 	if ghost.Name != "" {
-		if stale {
+		if tc.isGhostProfileStale(ghost) {
 			tc.enqueueGhostRefresh(userID)
 		}
 		if ghost.NameSet && ghost.AvatarSet {
@@ -100,12 +100,19 @@ func (tc *TwitterClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost)
 		userInfo, _ := tc.getCachedUserInfoIfNewer(ghost, userID)
 		return userInfo, nil
 	}
-	if !stale {
+	if !tc.isGhostProfileStaleAfter(ghost, namelessGhostSyncInterval) {
 		userInfo, _ := tc.getCachedUserInfoIfNewer(ghost, userID)
 		return userInfo, nil
 	}
 	fetchErr := tc.ensureUsersInCacheByID(ctx, []string{userID})
 	userInfo, fetchedAt := tc.getCachedUserInfoIfNewer(ghost, userID)
+	if userInfo == nil && fetchErr == nil {
+		fetchErr = tc.forceRefreshUserInCacheByID(ctx, userID)
+		userInfo, fetchedAt = tc.getCachedUserInfoIfNewer(ghost, userID)
+		if userInfo == nil && fetchErr == nil {
+			return &bridgev2.UserInfo{ExtraUpdates: tc.connector.makeGhostLastSyncUpdater(time.Now())}, nil
+		}
+	}
 	var unresolvedErr unresolvedUsersError
 	if fetchErr != nil && errors.As(fetchErr, &unresolvedErr) {
 		if userInfo == nil {
@@ -120,7 +127,6 @@ func (tc *TwitterClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost)
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
-		tc.enqueueGhostRefresh(userID)
 		return nil, nil
 	}
 	if !fetchedAt.IsZero() && time.Since(fetchedAt) >= minGhostSyncInterval {
@@ -334,11 +340,15 @@ func (tc *TwitterClient) ghostLastSync(ghost *bridgev2.Ghost) time.Time {
 }
 
 func (tc *TwitterClient) isGhostProfileStale(ghost *bridgev2.Ghost) bool {
+	return tc.isGhostProfileStaleAfter(ghost, minGhostSyncInterval)
+}
+
+func (tc *TwitterClient) isGhostProfileStaleAfter(ghost *bridgev2.Ghost, interval time.Duration) bool {
 	if tc.connector == nil || ghostMetadata(ghost) == nil {
 		return false
 	}
 	lastSync := tc.ghostLastSync(ghost)
-	return lastSync.IsZero() || time.Since(lastSync) >= minGhostSyncInterval
+	return lastSync.IsZero() || time.Since(lastSync) >= interval
 }
 
 func (tc *TwitterClient) updateGhostUserInfo(ctx context.Context, userID string, user *types.User, syncedAt time.Time) {
