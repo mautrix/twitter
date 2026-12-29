@@ -2225,12 +2225,16 @@ func (t *TwitterLogin) submitPINInput(ctx context.Context, input map[string]stri
 	}
 
 	if profile := t.profile; profile.AvatarURL != "" {
-		updatedProfile := ul.Client.(*TwitterClient).makeXChatRemoteProfile(ctx, &types.User{
+		now := time.Now()
+		loginUser := &types.User{
 			IDStr:                currentUserID,
 			ScreenName:           profile.ScreenName,
 			Name:                 profile.Name,
 			ProfileImageURLHTTPS: profile.AvatarURL,
-		})
+		}
+		client := ul.Client.(*TwitterClient)
+		client.cacheUserForID(currentUserID, loginUser, now, true)
+		updatedProfile := client.makeXChatRemoteProfile(ctx, loginUser, now)
 		if ul.UserLogin.RemoteName != updatedProfile.Username || ul.UserLogin.RemoteProfile != *updatedProfile {
 			err := ul.Client.(*TwitterClient).saveUserLogin(ctx, func(*UserLoginMetadata) {
 				ul.UserLogin.RemoteName = updatedProfile.Username

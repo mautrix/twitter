@@ -22,9 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
+	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -35,6 +39,17 @@ import (
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
+)
+
+const (
+	minGhostSyncInterval        = 1 * time.Hour
+	namelessGhostSyncInterval   = 5 * time.Minute
+	ghostLastSyncSaveInterval   = 30 * time.Minute
+	ghostRefreshBatchWait       = 5 * time.Second
+	ghostRefreshInterBatchDelay = 500 * time.Millisecond
+	ghostRefreshBatchSize       = 100
+	ghostRefreshErrorBackoff    = 1 * time.Minute
+	ghostRefreshRateLimitWait   = 5 * time.Minute
 )
 
 // getLatestConversationKey retrieves the latest conversation key for a conversation.
@@ -72,28 +87,70 @@ func (tc *TwitterClient) GetChatInfo(ctx context.Context, portal *bridgev2.Porta
 
 func (tc *TwitterClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
 	userID := ParseUserID(ghost.ID)
+	if userID == "" {
+		return nil, nil
+	}
+	if ghost.Name != "" {
+		if tc.isGhostProfileStale(ghost) {
+			tc.enqueueGhostRefresh(userID)
+		}
+		if ghost.NameSet && ghost.AvatarSet {
+			return nil, nil
+		}
+		userInfo, _ := tc.getCachedUserInfoIfNewer(ghost, userID)
+		return userInfo, nil
+	}
+	if !tc.isGhostProfileStaleAfter(ghost, namelessGhostSyncInterval) {
+		userInfo, _ := tc.getCachedUserInfoIfNewer(ghost, userID)
+		return userInfo, nil
+	}
 	fetchErr := tc.ensureUsersInCacheByID(ctx, []string{userID})
-	userInfo := tc.getCachedUserInfo(userID)
+	userInfo, fetchedAt := tc.getCachedUserInfoIfNewer(ghost, userID)
+	if userInfo == nil && fetchErr == nil {
+		fetchErr = tc.forceRefreshUserInCacheByID(ctx, userID)
+		userInfo, fetchedAt = tc.getCachedUserInfoIfNewer(ghost, userID)
+		if userInfo == nil && fetchErr == nil {
+			return &bridgev2.UserInfo{ExtraUpdates: tc.connector.makeGhostLastSyncUpdater(time.Now())}, nil
+		}
+	}
+	var unresolvedErr unresolvedUsersError
+	if fetchErr != nil && errors.As(fetchErr, &unresolvedErr) {
+		if userInfo == nil {
+			return &bridgev2.UserInfo{ExtraUpdates: tc.connector.makeGhostLastSyncUpdater(time.Now())}, nil
+		}
+		if userInfo.ExtraUpdates == nil {
+			userInfo.ExtraUpdates = tc.connector.makeGhostLastSyncUpdater(time.Now())
+		}
+		return userInfo, nil
+	}
 	if userInfo == nil {
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
-		return nil, fmt.Errorf("failed to find user info in cache by id: %s", ghost.ID)
+		return nil, nil
+	}
+	if !fetchedAt.IsZero() && time.Since(fetchedAt) >= minGhostSyncInterval {
+		tc.enqueueGhostRefresh(userID)
 	}
 	return userInfo, nil
 }
 
-func (tc *TwitterClient) getCachedUserInfo(userID string) *bridgev2.UserInfo {
+func (tc *TwitterClient) getCachedUserInfoIfNewer(ghost *bridgev2.Ghost, userID string) (*bridgev2.UserInfo, time.Time) {
+	lastSync := tc.ghostLastSync(ghost)
 	tc.userCacheLock.RLock()
-	defer tc.userCacheLock.RUnlock()
-	var userinfo *bridgev2.UserInfo
-	if userCacheEntry, ok := tc.userCache[userID]; ok {
-		userinfo = tc.connector.wrapUserInfo(tc.client, userCacheEntry)
+	user, ok := tc.userCache[userID]
+	fetchedAt := tc.userCacheFetchedAt[userID]
+	tc.userCacheLock.RUnlock()
+	if !ok || !hasXChatUserDisplayInfo(user) {
+		return nil, time.Time{}
 	}
-	return userinfo
+	if !lastSync.IsZero() && (fetchedAt.IsZero() || fetchedAt.Before(lastSync)) {
+		return nil, time.Time{}
+	}
+	return tc.connector.wrapUserInfoWithSyncTime(tc.client, user, fetchedAt), fetchedAt
 }
 
-func (tc *TwitterClient) getDMChatInfoCompleteness(info *bridgev2.ChatInfo) (isDM bool, complete bool, memberCount int, missingUserInfo int) {
+func (tc *TwitterClient) getDMChatInfoCompleteness(ctx context.Context, info *bridgev2.ChatInfo) (isDM bool, complete bool, memberCount int, missingUserInfo int) {
 	if info == nil {
 		return false, false, 0, 0
 	}
@@ -111,6 +168,11 @@ func (tc *TwitterClient) getDMChatInfoCompleteness(info *bridgev2.ChatInfo) (isD
 	}
 	for _, member := range info.Members.MemberMap {
 		if member.UserInfo == nil {
+			if tc.connector != nil && tc.connector.br != nil && member.Sender != "" {
+				if ghost, err := tc.connector.br.GetExistingGhostByID(ctx, member.Sender); err == nil && ghost != nil && strings.TrimSpace(ghost.Name) != "" && !tc.ghostLastSync(ghost).IsZero() {
+					continue
+				}
+			}
 			missingUserInfo++
 			continue
 		}
@@ -123,8 +185,8 @@ func (tc *TwitterClient) getDMChatInfoCompleteness(info *bridgev2.ChatInfo) (isD
 	return true, complete, memberCount, missingUserInfo
 }
 
-func (tc *TwitterClient) isDMChatInfoComplete(info *bridgev2.ChatInfo) bool {
-	_, complete, _, _ := tc.getDMChatInfoCompleteness(info)
+func (tc *TwitterClient) isDMChatInfoComplete(ctx context.Context, info *bridgev2.ChatInfo) bool {
+	_, complete, _, _ := tc.getDMChatInfoCompleteness(ctx, info)
 	return complete
 }
 
@@ -176,6 +238,338 @@ func xchatUserProfileQuality(user *types.User) int {
 	return quality
 }
 
+func xchatMemberUser(r response.XChatMemberResult) (string, *types.User) {
+	if r.MemberResults == nil {
+		return "", nil
+	}
+	userID, user := xchatUserFromResult(*r.MemberResults)
+	if userID == "" {
+		userID = strings.TrimSpace(r.ID)
+		if user != nil {
+			user.IDStr = userID
+		}
+	}
+	return userID, user
+}
+
+func userAvatarURL(user *types.User) string {
+	if user == nil {
+		return ""
+	}
+	if user.ProfileImageURLHTTPS != "" {
+		return user.ProfileImageURLHTTPS
+	}
+	return user.ProfileImageURL
+}
+
+func isRateLimitError(err error) bool {
+	if errors.Is(err, twittermeow.ErrRatelimitExceeded) {
+		return true
+	}
+	var twitterErrs *twittermeow.TwitterErrors
+	return errors.As(err, &twitterErrs) && twitterErrs.StatusCode == http.StatusTooManyRequests
+}
+
+func userProfileChanged(cached, merged *types.User) bool {
+	if !hasXChatUserDisplayInfo(merged) {
+		return false
+	}
+	return cached == nil ||
+		cached.Name != merged.Name ||
+		cached.ScreenName != merged.ScreenName ||
+		userAvatarURL(cached) != userAvatarURL(merged)
+}
+
+func preferBetterUser(best *types.User, fetchedAt time.Time, candidate *types.User, candidateAt time.Time) (*types.User, time.Time) {
+	bestQ := xchatUserProfileQuality(best)
+	candQ := xchatUserProfileQuality(candidate)
+	if candQ > bestQ ||
+		(candQ == bestQ && candQ > 0 && ((userAvatarURL(best) == "" && userAvatarURL(candidate) != "") || (fetchedAt.IsZero() && !candidateAt.IsZero()))) {
+		return candidate, candidateAt
+	}
+	return best, fetchedAt
+}
+
+func ghostMetadata(ghost *bridgev2.Ghost) *GhostMetadata {
+	if ghost == nil {
+		return nil
+	}
+	meta, _ := ghost.Metadata.(*GhostMetadata)
+	return meta
+}
+
+type unresolvedUsersError struct {
+	unresolved int
+	total      int
+}
+
+func (e unresolvedUsersError) Error() string {
+	return fmt.Sprintf("GetUsersByIdsForXChat did not return complete profiles for %d of %d users", e.unresolved, e.total)
+}
+
+func (tc *TwitterConnector) makeGhostLastSyncUpdater(syncedAt time.Time) func(context.Context, *bridgev2.Ghost) bool {
+	if syncedAt.IsZero() {
+		return nil
+	}
+	return func(_ context.Context, ghost *bridgev2.Ghost) bool {
+		meta := ghostMetadata(ghost)
+		if meta == nil {
+			return false
+		}
+		tc.ghostMetaLock.Lock()
+		prev := meta.LastSync.Time
+		if !syncedAt.After(prev) {
+			tc.ghostMetaLock.Unlock()
+			return false
+		}
+		meta.LastSync = jsontime.Unix{Time: syncedAt}
+		tc.ghostMetaLock.Unlock()
+		return prev.IsZero() || !syncedAt.Truncate(ghostLastSyncSaveInterval).Equal(prev.Truncate(ghostLastSyncSaveInterval))
+	}
+}
+
+func (tc *TwitterClient) ghostLastSync(ghost *bridgev2.Ghost) time.Time {
+	meta := ghostMetadata(ghost)
+	if tc.connector == nil || meta == nil {
+		return time.Time{}
+	}
+	tc.connector.ghostMetaLock.RLock()
+	lastSync := meta.LastSync.Time
+	tc.connector.ghostMetaLock.RUnlock()
+	return lastSync
+}
+
+func (tc *TwitterClient) isGhostProfileStale(ghost *bridgev2.Ghost) bool {
+	return tc.isGhostProfileStaleAfter(ghost, minGhostSyncInterval)
+}
+
+func (tc *TwitterClient) isGhostProfileStaleAfter(ghost *bridgev2.Ghost, interval time.Duration) bool {
+	if tc.connector == nil || ghostMetadata(ghost) == nil {
+		return false
+	}
+	lastSync := tc.ghostLastSync(ghost)
+	return lastSync.IsZero() || time.Since(lastSync) >= interval
+}
+
+func (tc *TwitterClient) updateGhostUserInfo(ctx context.Context, userID string, user *types.User, syncedAt time.Time) {
+	if userID == "" || !hasXChatUserDisplayInfo(user) || tc.connector == nil || tc.connector.br == nil {
+		return
+	}
+	userInfo := tc.wrapUserInfoIfNewer(ctx, userID, user, syncedAt)
+	if userInfo == nil {
+		return
+	}
+	ghost, err := tc.connector.br.GetGhostByID(ctx, MakeUserID(userID))
+	if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Str("user_id", userID).Msg("Failed to get ghost by ID for user info update")
+		return
+	}
+	ghost.UpdateInfo(ctx, userInfo)
+}
+
+func (tc *TwitterClient) markGhostSynced(ctx context.Context, userID string, syncedAt time.Time) {
+	if userID == "" || syncedAt.IsZero() || tc.connector == nil || tc.connector.br == nil {
+		return
+	}
+	ghost, err := tc.connector.br.GetExistingGhostByID(ctx, MakeUserID(userID))
+	if err != nil || ghost == nil {
+		return
+	}
+	ghost.UpdateInfo(ctx, &bridgev2.UserInfo{ExtraUpdates: tc.connector.makeGhostLastSyncUpdater(syncedAt)})
+}
+
+func (tc *TwitterClient) clearGhostRefreshQueue() {
+	tc.ghostRefreshLock.Lock()
+	clear(tc.ghostRefreshQueue)
+	tc.ghostRefreshLock.Unlock()
+}
+
+func (tc *TwitterClient) ghostRefreshQueueLen() int {
+	tc.ghostRefreshLock.Lock()
+	n := len(tc.ghostRefreshQueue)
+	tc.ghostRefreshLock.Unlock()
+	return n
+}
+
+func (tc *TwitterClient) enqueueGhostRefresh(userID string) {
+	if userID == "" || tc.client == nil || !tc.client.IsLoggedIn() {
+		return
+	}
+	tc.ghostRefreshLock.Lock()
+	if tc.ghostRefreshQueue == nil {
+		tc.ghostRefreshQueue = exmaps.Set[string]{}
+	}
+	added := tc.ghostRefreshQueue.Add(userID)
+	wake := tc.ghostRefreshWake
+	tc.ghostRefreshLock.Unlock()
+	if added && wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (tc *TwitterClient) takeGhostRefreshBatch() []string {
+	tc.ghostRefreshLock.Lock()
+	defer tc.ghostRefreshLock.Unlock()
+	if len(tc.ghostRefreshQueue) == 0 {
+		return nil
+	}
+	batch := make([]string, 0, min(len(tc.ghostRefreshQueue), ghostRefreshBatchSize))
+	for id := range tc.ghostRefreshQueue {
+		batch = append(batch, id)
+		tc.ghostRefreshQueue.Remove(id)
+		if len(batch) == ghostRefreshBatchSize {
+			break
+		}
+	}
+	return batch
+}
+
+func (tc *TwitterClient) ghostRefreshLoop(ctx context.Context) {
+	log := tc.userLogin.Log.With().Str("action", "ghost profile refresh").Logger()
+	ctx = log.WithContext(ctx)
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if tc.ghostRefreshQueueLen() == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tc.ghostRefreshWake:
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if tc.ghostRefreshQueueLen() == 0 {
+				continue
+			}
+		}
+
+		if tc.ghostRefreshQueueLen() < ghostRefreshBatchSize {
+			if !waitForXChatInboxRetry(ctx, ghostRefreshBatchWait) {
+				return
+			}
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+		batch := tc.takeGhostRefreshBatch()
+		if len(batch) == 0 {
+			continue
+		}
+
+		if tc.client == nil || !tc.client.IsLoggedIn() {
+			tc.clearGhostRefreshQueue()
+			continue
+		}
+
+		if err := tc.refreshGhostsByID(ctx, batch); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if twittermeow.IsAuthError(err) {
+				tc.clearGhostRefreshQueue()
+				log.Warn().Err(err).Int("batch_size", len(batch)).Dur("backoff", ghostRefreshErrorBackoff).Msg("Cleared ghost profile refresh queue due to auth error")
+				if !waitForXChatInboxRetry(ctx, ghostRefreshErrorBackoff) {
+					return
+				}
+				continue
+			}
+			backoff := ghostRefreshErrorBackoff
+			if isRateLimitError(err) {
+				backoff = ghostRefreshRateLimitWait
+				var rateLimitErr twittermeow.RateLimitError
+				if errors.As(err, &rateLimitErr) {
+					if wait := time.Until(rateLimitErr.Reset); wait > backoff {
+						backoff = wait
+					}
+				}
+			}
+			log.Warn().Err(err).Int("batch_size", len(batch)).Dur("backoff", backoff).Msg("Failed to refresh ghost profiles")
+			if !waitForXChatInboxRetry(ctx, backoff) {
+				return
+			}
+			continue
+		}
+
+		if tc.ghostRefreshQueueLen() > 0 {
+			if !waitForXChatInboxRetry(ctx, ghostRefreshInterBatchDelay) {
+				return
+			}
+		}
+	}
+}
+
+func (tc *TwitterClient) refreshGhostsByID(ctx context.Context, ids []string) error {
+	if len(ids) == 0 || tc.connector == nil || tc.connector.br == nil {
+		return nil
+	}
+	staleIDs := make([]string, 0, len(ids))
+	for _, userID := range ids {
+		ghost, err := tc.connector.br.GetExistingGhostByID(ctx, MakeUserID(userID))
+		if err != nil || ghost == nil || !tc.isGhostProfileStale(ghost) {
+			continue
+		}
+		staleIDs = append(staleIDs, userID)
+	}
+	if len(staleIDs) == 0 {
+		return nil
+	}
+
+	resp, err := tc.client.GetUsersByIdsForXChat(ctx, payload.NewGetUsersByIdsForXChatVariables(staleIDs))
+	if err != nil {
+		return err
+	}
+	syncedAt := time.Now()
+	fetched := make(map[string]*types.User, len(staleIDs))
+	for _, r := range resp.Data.GetMemberResults.Results {
+		userID, user := xchatMemberUser(r)
+		if userID == "" || user == nil {
+			continue
+		}
+		mergeXChatUser(fetched, userID, user)
+	}
+	resolved := make(map[string]*types.User, len(fetched))
+	tc.userCacheLock.Lock()
+	for userID, user := range fetched {
+		if !hasXChatUserDisplayInfo(user) {
+			continue
+		}
+		tc.mergeUserCacheLocked(userID, user, syncedAt, true)
+		resolved[userID] = user
+	}
+	tc.userCacheLock.Unlock()
+
+	for _, userID := range staleIDs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if user, ok := resolved[userID]; ok {
+			tc.updateGhostUserInfo(ctx, userID, user, syncedAt)
+		} else {
+			tc.markGhostSynced(ctx, userID, syncedAt)
+		}
+	}
+	return nil
+}
+
+func (tc *TwitterClient) mergeUserCacheLocked(userID string, user *types.User, fetchedAt time.Time, authoritative bool) *types.User {
+	merged := mergeXChatUser(tc.userCache, userID, user)
+	fresh := hasCompleteXChatUserProfile(user) || (authoritative && hasXChatUserDisplayInfo(user))
+	if userID != "" && !fetchedAt.IsZero() && fresh {
+		if tc.userCacheFetchedAt == nil {
+			tc.userCacheFetchedAt = make(map[string]time.Time)
+		}
+		tc.userCacheFetchedAt[userID] = fetchedAt
+	}
+	return merged
+}
+
 func mergeXChatUser(users map[string]*types.User, userID string, user *types.User) *types.User {
 	existing := users[userID]
 	if userID == "" || user == nil {
@@ -185,26 +579,20 @@ func mergeXChatUser(users map[string]*types.User, userID string, user *types.Use
 		users[userID] = user
 		return user
 	}
-	if hasCompleteXChatUserProfile(user) {
-		users[userID] = user
-		return user
-	}
 	// XChat can split a member's core data across duplicate result sets. Fill
 	// missing fields without allowing a partial result to erase known metadata.
 	merged := *existing
 	if merged.IDStr == "" {
 		merged.IDStr = userID
 	}
-	if merged.ScreenName == "" {
+	if strings.TrimSpace(user.ScreenName) != "" {
 		merged.ScreenName = user.ScreenName
 	}
-	if merged.Name == "" {
+	if strings.TrimSpace(user.Name) != "" {
 		merged.Name = user.Name
 	}
-	if merged.ProfileImageURL == "" {
+	if userAvatarURL(user) != "" {
 		merged.ProfileImageURL = user.ProfileImageURL
-	}
-	if merged.ProfileImageURLHTTPS == "" {
 		merged.ProfileImageURLHTTPS = user.ProfileImageURLHTTPS
 	}
 	users[userID] = &merged
@@ -264,26 +652,26 @@ func (tc *TwitterClient) fetchUsersByIDAndCache(ctx context.Context, ids []strin
 		return nil
 	}
 
-	// Keep request sizes reasonable (GraphQL variables can get large quickly).
-	const batchSize = 100
 	var profileErrs []error
-	for i := 0; i < len(ids); i += batchSize {
-		batch := ids[i:min(i+batchSize, len(ids))]
+	for i := 0; i < len(ids); i += ghostRefreshBatchSize {
+		batch := ids[i:min(i+ghostRefreshBatchSize, len(ids))]
 		resp, err := tc.client.GetUsersByIdsForXChat(ctx, payload.NewGetUsersByIdsForXChatVariables(batch))
 		if err != nil {
 			return err
 		}
 
-		tc.userCacheLock.Lock()
+		fetchedAt := time.Now()
+		fetched := make(map[string]*types.User, len(batch))
 		for _, r := range resp.Data.GetMemberResults.Results {
-			if r.MemberResults == nil {
-				continue
-			}
-			userID, user := xchatUserFromResult(*r.MemberResults)
+			userID, user := xchatMemberUser(r)
 			if userID == "" || user == nil {
 				continue
 			}
-			mergeXChatUser(tc.userCache, userID, user)
+			mergeXChatUser(fetched, userID, user)
+		}
+		tc.userCacheLock.Lock()
+		for userID, user := range fetched {
+			tc.mergeUserCacheLocked(userID, user, fetchedAt, true)
 		}
 		unresolved := 0
 		for _, userID := range batch {
@@ -293,7 +681,7 @@ func (tc *TwitterClient) fetchUsersByIDAndCache(ctx context.Context, ids []strin
 		}
 		tc.userCacheLock.Unlock()
 		if unresolved > 0 {
-			profileErrs = append(profileErrs, fmt.Errorf("GetUsersByIdsForXChat did not return complete profiles for %d of %d users", unresolved, len(batch)))
+			profileErrs = append(profileErrs, unresolvedUsersError{unresolved: unresolved, total: len(batch)})
 		}
 	}
 
@@ -333,12 +721,12 @@ func isSelfConversationID(conversationID, selfUserID string) bool {
 	return ok && parts[0] == selfUserID && parts[1] == selfUserID
 }
 
-func (tc *TwitterClient) cacheUserForID(userID string, user *types.User) *types.User {
+func (tc *TwitterClient) cacheUserForID(userID string, user *types.User, fetchedAt time.Time, authoritative bool) *types.User {
 	if userID == "" || user == nil {
 		return nil
 	}
 	tc.userCacheLock.Lock()
-	user = mergeXChatUser(tc.userCache, userID, user)
+	user = tc.mergeUserCacheLocked(userID, user, fetchedAt, authoritative)
 	tc.userCacheLock.Unlock()
 	return user
 }
@@ -349,15 +737,23 @@ func (tc *TwitterClient) resolveSelfDMUser(ctx context.Context, selfUserID strin
 	}
 
 	if users != nil {
-		if user := tc.cacheUserForID(selfUserID, users[selfUserID]); user != nil {
+		if user := tc.cacheUserForID(selfUserID, users[selfUserID], time.Time{}, false); user != nil {
 			return user
 		}
 	}
 
 	if inbox != nil && inbox.Users != nil {
-		if user := tc.cacheUserForID(selfUserID, inbox.Users[selfUserID]); user != nil {
+		if user := tc.cacheUserForID(selfUserID, inbox.Users[selfUserID], time.Time{}, false); user != nil {
 			return user
 		}
+	}
+
+	tc.userCacheLock.RLock()
+	cached := tc.userCache[selfUserID]
+	cachedAt := tc.userCacheFetchedAt[selfUserID]
+	tc.userCacheLock.RUnlock()
+	if hasXChatUserDisplayInfo(cached) && !cachedAt.IsZero() && time.Since(cachedAt) < minGhostSyncInterval {
+		return cached
 	}
 
 	if err := tc.forceRefreshUserInCacheByID(ctx, selfUserID); err != nil {
@@ -450,20 +846,27 @@ func (tc *TwitterClient) buildChatMembersFromUserIDs(ctx context.Context, conver
 	}
 
 	missingAfter := 0
-	tc.userCacheLock.RLock()
+	now := time.Now()
 	for _, id := range ids {
-		var userInfo *bridgev2.UserInfo
+		var bestUser *types.User
+		var fetchedAt time.Time
 		if inbox != nil && inbox.Users != nil {
-			if u := inbox.Users[id]; hasXChatUserDisplayInfo(u) {
-				userInfo = tc.connector.wrapUserInfo(tc.client, u)
+			if u := inbox.Users[id]; u != nil {
+				bestUser = u
+				if hasCompleteXChatUserProfile(u) {
+					fetchedAt = now
+				}
 			}
 		}
-		if userInfo == nil {
-			if u := tc.userCache[id]; hasXChatUserDisplayInfo(u) {
-				userInfo = tc.connector.wrapUserInfo(tc.client, u)
-			}
+		tc.userCacheLock.RLock()
+		cached, cachedAt := tc.userCache[id], tc.userCacheFetchedAt[id]
+		tc.userCacheLock.RUnlock()
+		bestUser, fetchedAt = preferBetterUser(bestUser, fetchedAt, cached, cachedAt)
+		if hasCompleteXChatUserProfile(cached) && !cachedAt.IsZero() {
+			bestUser, fetchedAt = cached, cachedAt
 		}
-		if userInfo == nil {
+		userInfo := tc.wrapUserInfoIfNewer(ctx, id, bestUser, fetchedAt)
+		if !hasXChatUserDisplayInfo(bestUser) {
 			missingAfter++
 		}
 		memberMap.Set(bridgev2.ChatMember{
@@ -471,7 +874,6 @@ func (tc *TwitterClient) buildChatMembersFromUserIDs(ctx context.Context, conver
 			UserInfo:    userInfo,
 		})
 	}
-	tc.userCacheLock.RUnlock()
 
 	log.Debug().
 		Int("participants", len(ids)).
@@ -486,19 +888,64 @@ func (tc *TwitterClient) buildChatMembersFromUserIDs(ctx context.Context, conver
 	}
 }
 
+func (tc *TwitterConnector) formatUserDisplayName(user *types.User) *string {
+	name := strings.TrimSpace(user.Name)
+	username := strings.TrimSpace(user.ScreenName)
+	if (name == "" && username == "") || tc.Config.displaynameTemplate == nil {
+		return nil
+	}
+	formatted := strings.TrimSpace(tc.Config.FormatDisplayname(username, name))
+	if name == "" || username == "" {
+		if formatted == strings.TrimSpace(tc.Config.FormatDisplayname("", "")) {
+			if name == "" {
+				formatted = strings.TrimSpace(tc.Config.FormatDisplayname(username, username))
+			} else {
+				return nil
+			}
+		}
+	}
+	if formatted == "" {
+		return nil
+	}
+	return ptr.Ptr(formatted)
+}
+
 func (tc *TwitterConnector) wrapUserInfo(cli *twittermeow.Client, user *types.User) *bridgev2.UserInfo {
 	if user == nil {
 		return nil
 	}
-	avatarURL := user.ProfileImageURL
-	if avatarURL == "" {
-		avatarURL = user.ProfileImageURLHTTPS
+	info := &bridgev2.UserInfo{
+		Name: tc.formatUserDisplayName(user),
 	}
-	return &bridgev2.UserInfo{
-		Name:        ptr.Ptr(tc.Config.FormatDisplayname(user.ScreenName, user.Name)),
-		Avatar:      makeAvatar(cli, avatarURL),
-		Identifiers: []string{fmt.Sprintf("twitter:%s", user.ScreenName)},
+	if avatarURL := userAvatarURL(user); avatarURL != "" {
+		info.Avatar = makeAvatar(cli, avatarURL)
 	}
+	if username := strings.TrimSpace(user.ScreenName); username != "" {
+		info.Identifiers = []string{fmt.Sprintf("twitter:%s", username)}
+	}
+	return info
+}
+
+func (tc *TwitterConnector) wrapUserInfoWithSyncTime(cli *twittermeow.Client, user *types.User, syncedAt time.Time) *bridgev2.UserInfo {
+	info := tc.wrapUserInfo(cli, user)
+	if info != nil && !syncedAt.IsZero() && hasXChatUserDisplayInfo(user) {
+		info.ExtraUpdates = tc.makeGhostLastSyncUpdater(syncedAt)
+	}
+	return info
+}
+
+func (tc *TwitterClient) wrapUserInfoIfNewer(ctx context.Context, userID string, user *types.User, fetchedAt time.Time) *bridgev2.UserInfo {
+	if !hasXChatUserDisplayInfo(user) {
+		return nil
+	}
+	if tc.connector != nil && tc.connector.br != nil {
+		if ghost, err := tc.connector.br.GetExistingGhostByID(ctx, MakeUserID(userID)); err == nil && ghost != nil {
+			if lastSync := tc.ghostLastSync(ghost); !lastSync.IsZero() && (fetchedAt.IsZero() || fetchedAt.Before(lastSync)) {
+				return nil
+			}
+		}
+	}
+	return tc.connector.wrapUserInfoWithSyncTime(tc.client, user, fetchedAt)
 }
 
 func makeAvatar(cli *twittermeow.Client, avatarURL string) *bridgev2.Avatar {
@@ -683,7 +1130,7 @@ func (tc *TwitterClient) getOrFetchChatInfoForPolling(ctx context.Context, conve
 		if conv := inbox.GetConversationByID(conversationID); conv != nil {
 			log.Debug().Msg("Found conversation in polling inbox")
 			chatInfo := tc.conversationToChatInfo(ctx, conv, inbox)
-			isDM, complete, memberCount, missingUserInfo := tc.getDMChatInfoCompleteness(chatInfo)
+			isDM, complete, memberCount, missingUserInfo := tc.getDMChatInfoCompleteness(ctx, chatInfo)
 			if complete {
 				return chatInfo
 			}
@@ -705,9 +1152,10 @@ func (tc *TwitterClient) getOrFetchChatInfoForPolling(ctx context.Context, conve
 	} else if resp.ConversationTimeline != nil {
 		// Cache users from the fetched data
 		if resp.ConversationTimeline.Users != nil {
+			fetchedAt := time.Now()
 			tc.userCacheLock.Lock()
 			for userID, user := range resp.ConversationTimeline.Users {
-				mergeXChatUser(tc.userCache, userID, user)
+				tc.mergeUserCacheLocked(userID, user, fetchedAt, true)
 			}
 			tc.userCacheLock.Unlock()
 		}
@@ -716,7 +1164,7 @@ func (tc *TwitterClient) getOrFetchChatInfoForPolling(ctx context.Context, conve
 		if conv := resp.ConversationTimeline.GetConversationByID(restConvID); conv != nil {
 			log.Debug().Msg("Got conversation from REST API fetch")
 			chatInfo := tc.conversationToChatInfo(ctx, conv, resp.ConversationTimeline)
-			isDM, complete, memberCount, missingUserInfo := tc.getDMChatInfoCompleteness(chatInfo)
+			isDM, complete, memberCount, missingUserInfo := tc.getDMChatInfoCompleteness(ctx, chatInfo)
 			if complete {
 				return chatInfo
 			}

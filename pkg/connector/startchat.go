@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
@@ -48,9 +49,12 @@ func (tc *TwitterClient) ResolveIdentifier(ctx context.Context, identifier strin
 		return nil, fmt.Errorf("failed to get ghost from Twitter User ID: %w", err)
 	}
 
+	syncedAt := time.Now()
+	tc.cacheUserForID(resolvedUser.IDStr, &resolvedUser, syncedAt, true)
 	resp := &bridgev2.ResolveIdentifierResponse{
-		Ghost:  ghost,
-		UserID: MakeUserID(resolvedUser.IDStr),
+		Ghost:    ghost,
+		UserID:   MakeUserID(resolvedUser.IDStr),
+		UserInfo: tc.wrapUserInfoIfNewer(ctx, resolvedUser.IDStr, &resolvedUser, syncedAt),
 	}
 	if startChat {
 		resp.Chat, err = tc.createDMWithUser(ctx, resolvedUser.IDStr)
