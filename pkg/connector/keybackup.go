@@ -22,7 +22,6 @@ import (
 	"crypto/elliptic"
 	crand "crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -35,9 +34,8 @@ import (
 
 // KeyBackupData represents the encryption keys stored in Juicebox.
 type KeyBackupData struct {
-	SigningKey        string `json:"signing_key"`
-	SecretKey         string `json:"secret_key"`
-	SigningKeyVersion string `json:"signing_key_version"`
+	SigningKey string
+	SecretKey  string
 }
 
 // FirstTimePINBootstrapData contains generated key material for first-time PIN setup.
@@ -157,45 +155,37 @@ func newJuiceboxClient(
 	return client, nil
 }
 
-func splitRawRecoveredSecret(secret []byte) (privBytes, pubBytes []byte) {
-	switch {
-	case len(secret) >= 64 && len(secret)%2 == 0:
-		// Even length >= 64: split in half.
-		half := len(secret) / 2
-		return secret[:half], secret[half:]
-	case len(secret) > 32:
-		// More than 32 bytes: first 32 are private, rest are public.
-		return secret[:32], secret[32:]
-	default:
-		// Just the private key.
-		return secret, nil
-	}
-}
-
 func parseRecoveredKeyBackupData(secret []byte, logger zerolog.Logger) (*KeyBackupData, error) {
-	// Try JSON first (some implementations store JSON).
-	if len(secret) > 0 && secret[0] == '{' {
-		var data KeyBackupData
-		if err := json.Unmarshal(secret, &data); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal key data: %w", err)
-		}
-		return &data, nil
+	var secretBytes, signingBytes []byte
+	switch len(secret) {
+	case 32:
+		secretBytes = secret
+	case 64:
+		secretBytes = secret[:32]
+		signingBytes = secret[32:]
+	default:
+		return nil, fmt.Errorf("unexpected recovered key length %d, expected 32 or 64 bytes", len(secret))
 	}
 
-	// Otherwise, it's raw binary key data (like reverse-xchat handles).
-	// Format: concatenated key bytes, typically 64 bytes (32 byte private + 32 byte public)
-	// or just 32 bytes for a single key.
-	privBytes, pubBytes := splitRawRecoveredSecret(secret)
+	if _, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), secretBytes); err != nil {
+		return nil, fmt.Errorf("invalid secret key: %w", err)
+	}
+	if len(signingBytes) > 0 {
+		if _, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), signingBytes); err != nil {
+			return nil, fmt.Errorf("invalid signing key: %w", err)
+		}
+	}
+
 	logger.Debug().
-		Int("secret_key_len", len(privBytes)).
-		Int("signing_key_len", len(pubBytes)).
+		Int("secret_key_len", len(secretBytes)).
+		Int("signing_key_len", len(signingBytes)).
 		Msg("Parsed raw key bytes")
 
 	data := &KeyBackupData{
-		SecretKey: base64.StdEncoding.EncodeToString(privBytes),
+		SecretKey: base64.StdEncoding.EncodeToString(secretBytes),
 	}
-	if len(pubBytes) > 0 {
-		data.SigningKey = base64.StdEncoding.EncodeToString(pubBytes)
+	if len(signingBytes) > 0 {
+		data.SigningKey = base64.StdEncoding.EncodeToString(signingBytes)
 	}
 	return data, nil
 }
