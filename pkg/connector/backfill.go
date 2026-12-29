@@ -784,18 +784,10 @@ func (tc *TwitterClient) storeConversationKeyFromChangeEvent(ctx context.Context
 		return errors.New("current user ID is empty while storing XChat conversation key")
 	}
 
-	var ourEncryptedKey string
-	for _, pk := range ckce.ConversationParticipantKeys {
-		if ptr.Val(pk.UserId) == ownUserID {
-			ourEncryptedKey = ptr.Val(pk.EncryptedConversationKey)
-			break
-		}
-	}
-	if ourEncryptedKey == "" {
+	convKeyBytes, _, _, err := twittermeow.UnwrapOwnConversationKey(ckce.ConversationParticipantKeys, ownUserID, signingKey)
+	if err == nil && len(convKeyBytes) == 0 {
 		return nil
 	}
-
-	convKeyBytes, err := crypto.UnwrapConversationKey(ourEncryptedKey, signingKey.DecryptKeyB64)
 	if errors.Is(err, crypto.ErrKeyNotForUs) {
 		return tc.client.GetKeyManager().PutConversationKeyNotForUs(ctx, conversationID, newKeyVersion)
 	} else if err != nil {

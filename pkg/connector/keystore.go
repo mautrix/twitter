@@ -42,6 +42,12 @@ func (ks *userLoginKeyStore) getPortalMetadata(ctx context.Context, conversation
 	return portal.Metadata.(*PortalMetadata), portal, nil
 }
 
+const conversationKeyNotForUsVersion = "v2:"
+
+func (ks *userLoginKeyStore) conversationKeyNotForUsMarker() string {
+	return conversationKeyNotForUsVersion + ks.meta.SigningKeyVersion
+}
+
 func (ks *userLoginKeyStore) GetConversationKey(ctx context.Context, conversationID, keyVersion string) (*crypto.ConversationKey, error) {
 	log := zerolog.Ctx(ctx)
 	ks.mu.RLock()
@@ -57,7 +63,7 @@ func (ks *userLoginKeyStore) GetConversationKey(ctx context.Context, conversatio
 	}
 
 	if _, ok := meta.ConversationKeys[keyVersion]; !ok {
-		if signingKeyVersion, ok := meta.ConversationKeysNotForUs[keyVersion]; ok && signingKeyVersion == ks.meta.SigningKeyVersion {
+		if marker, ok := meta.ConversationKeysNotForUs[keyVersion]; ok && marker == ks.conversationKeyNotForUsMarker() {
 			return nil, crypto.ErrKeyNotForUs
 		}
 	}
@@ -134,6 +140,11 @@ func (ks *userLoginKeyStore) PutConversationKey(ctx context.Context, key *crypto
 		ExpiresAt:  key.ExpiresAt,
 	}
 	meta.ConversationKeys = conversationKeys
+	if _, hadNotForUs := meta.ConversationKeysNotForUs[key.KeyVersion]; hadNotForUs {
+		notForUs := maps.Clone(meta.ConversationKeysNotForUs)
+		delete(notForUs, key.KeyVersion)
+		meta.ConversationKeysNotForUs = notForUs
+	}
 
 	err = portal.Save(ctx)
 	if err != nil {
@@ -163,14 +174,15 @@ func (ks *userLoginKeyStore) PutConversationKeyNotForUs(ctx context.Context, con
 	if err != nil {
 		return err
 	}
-	if signingKeyVersion, ok := meta.ConversationKeysNotForUs[keyVersion]; ok && signingKeyVersion == ks.meta.SigningKeyVersion {
+	marker := ks.conversationKeyNotForUsMarker()
+	if existing, ok := meta.ConversationKeysNotForUs[keyVersion]; ok && existing == marker {
 		return nil
 	}
 	notForUs := maps.Clone(meta.ConversationKeysNotForUs)
 	if notForUs == nil {
 		notForUs = make(map[string]string)
 	}
-	notForUs[keyVersion] = ks.meta.SigningKeyVersion
+	notForUs[keyVersion] = marker
 	meta.ConversationKeysNotForUs = notForUs
 	return portal.Save(ctx)
 }
