@@ -1023,15 +1023,52 @@ func (tc *TwitterClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridg
 		return withoutNotice(wrapTwitterMatrixError(err))
 	}
 
+	portalMeta, _ := chat.Portal.Metadata.(*PortalMetadata)
+	removedGroup := portalMeta != nil && portalMeta.XChatRemovedFromGroup
+	isXChatGroup := strings.HasPrefix(conversationID, "g")
+
 	xchatErr := tc.client.DeleteXChatConversation(ctx, conversationID)
 	if xchatErr == nil {
 		return nil
 	}
 
-	if err := tc.client.DeleteConversation(ctx, restConversationID, &reqQuery); err != nil {
-		return withoutNotice(wrapTwitterMatrixError(errors.Join(xchatErr, fmt.Errorf("delete REST conversation: %w", err))))
+	restErr := tc.client.DeleteConversation(ctx, restConversationID, &reqQuery)
+	if restErr == nil {
+		return nil
 	}
-	return nil
+
+	if (removedGroup && (isXChatPermanentDeleteRejection(xchatErr) || isXChatPermanentDeleteRejection(restErr))) ||
+		(isXChatGroup && (isXChatDeleteInaccessible(xchatErr) || isXChatDeleteInaccessible(restErr))) {
+		zerolog.Ctx(ctx).Debug().
+			AnErr("xchat_error", xchatErr).
+			AnErr("rest_error", restErr).
+			Str("conversation_id", conversationID).
+			Msg("Removed XChat group is no longer deletable on X, deleting portal locally")
+		if err := tc.markDeletedRemovedGroup(ctx, conversationID); err != nil {
+			return withoutNotice(wrapTwitterMatrixError(err))
+		}
+		return nil
+	}
+	return withoutNotice(wrapTwitterMatrixError(errors.Join(xchatErr, fmt.Errorf("delete REST conversation: %w", restErr))))
+}
+
+func isXChatDeleteInaccessible(err error) bool {
+	return errors.Is(err, twittermeow.ErrClientNotPermitted) || errors.Is(err, twittermeow.ErrConversationDoesntExist)
+}
+
+func isXChatPermanentDeleteRejection(err error) bool {
+	if err == nil || twittermeow.IsAuthError(err) || errors.Is(err, twittermeow.ErrRatelimitExceeded) {
+		return false
+	}
+	if isXChatDeleteInaccessible(err) {
+		return true
+	}
+	var gqlErr response.XChatGraphQLError
+	if errors.As(err, &gqlErr) {
+		return true
+	}
+	var twitterErrs *twittermeow.TwitterErrors
+	return errors.As(err, &twitterErrs) && twitterErrs.StatusCode >= 400 && twitterErrs.StatusCode < 500
 }
 
 func (tc *TwitterClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
@@ -1149,6 +1186,7 @@ func (tc *TwitterClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2
 const (
 	xchatMemberPowerLevel = 0
 	xchatAdminPowerLevel  = 50
+	xchatLockedPowerLevel = 100
 )
 
 func (tc *TwitterClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {

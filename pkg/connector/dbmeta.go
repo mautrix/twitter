@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.mau.fi/util/exerrors"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix/bridgev2/database"
 
@@ -59,6 +60,7 @@ type PortalMetadata struct {
 	UndecryptableKeyVersions []string `json:"undecryptable_key_versions,omitempty"`
 	// Sequence ID of the newest disappearing timer change or message whose timer was applied to the portal
 	DisappearTimerSequenceID string `json:"disappear_timer_sequence_id,omitempty"`
+	XChatRemovedFromGroup    bool   `json:"xchat_removed_from_group,omitzero"`
 }
 
 // CanUseXChat returns true if this conversation has encryption keys
@@ -94,8 +96,9 @@ type UserLoginMetadata struct {
 	XChatInboxCursor   *XChatInboxCursorData      `json:"xchat_inbox_cursor,omitempty"` // Next inbox page to import when a full sync is in progress
 	XChatFailedEvents  map[string]string          `json:"xchat_failed_events,omitempty"`
 
-	PinnedConversationIDs         []string `json:"pinned_conversation_ids,omitempty"`
-	PinnedConversationsSequenceID string   `json:"pinned_conversations_sequence_id,omitempty"`
+	PinnedConversationIDs         []string           `json:"pinned_conversation_ids,omitempty"`
+	PinnedConversationsSequenceID string             `json:"pinned_conversations_sequence_id,omitempty"`
+	DeletedRemovedGroups          exmaps.Set[string] `json:"deleted_removed_groups,omitempty"`
 
 	// Migration tracking fields
 	MigratedAt           *time.Time `json:"migrated_at,omitempty"`            // When encryption keys were first obtained via migration

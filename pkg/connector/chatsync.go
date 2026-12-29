@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -203,6 +204,19 @@ func (tc *TwitterClient) syncXChatChannel(ctx context.Context, item *response.XC
 	}
 	log := zerolog.Ctx(ctx)
 
+	if tc.isXChatItemDeletedByViewer(item) {
+		kept, err := tc.deleteExistingXChatPortal(ctx, item)
+		if err != nil {
+			return nil, err
+		}
+		if !kept {
+			return nil, nil
+		}
+	}
+	if tc.shouldSkipDeletedRemovedGroupItem(item) {
+		return nil, nil
+	}
+
 	conv := tc.xchatItemToConversation(ctx, item, users)
 	if conv == nil || conv.ConversationID == "" {
 		return nil, fmt.Errorf("convert XChat inbox item to conversation")
@@ -294,9 +308,7 @@ func (tc *TwitterClient) xchatItemToConversation(ctx context.Context, item *resp
 		conv.Trusted = *trusted
 	}
 
-	// Determine conversation type based on conversation ID and metadata.
-	if strings.HasPrefix(detail.ConversationID, "g") || detail.GroupMetadata != nil ||
-		len(detail.GroupMembersResults) > 0 || len(detail.GroupAdminsResults) > 0 {
+	if isXChatGroupDetail(detail) {
 		conv.Type = ConversationTypeGroupDM
 	} else {
 		conv.Type = ConversationTypeOneToOne
@@ -341,8 +353,7 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 		Int("users_map_count", len(users)).
 		Msg("xchatItemToChatInfo building member list")
 
-	isGroup := strings.HasPrefix(conversationID, "g") || detail.GroupMetadata != nil ||
-		len(detail.GroupMembersResults) > 0 || len(detail.GroupAdminsResults) > 0
+	isGroup := isXChatGroupDetail(detail) || strings.HasPrefix(conversationID, "g")
 
 	memberResults := make([]response.XChatUserResult, 0, len(detail.ParticipantsResults)+len(detail.GroupMembersResults)+len(detail.GroupAdminsResults))
 	memberResults = append(memberResults, detail.ParticipantsResults...)
@@ -451,24 +462,29 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 	}
 
 	trusted := xchatInboxItemTrust(item)
-	membersAreFull := len(detail.GroupMembersResults) > 0 && len(memberMap) > 0
-	for _, memberResult := range detail.GroupMembersResults {
-		if memberID, _ := xchatUserFromResult(memberResult); memberID == "" {
-			membersAreFull = false
-			break
-		}
-	}
+	membersAreFull := xchatGroupMembersAreFull(detail) && len(memberMap) > 0
 	if !isGroup {
 		_, participantIDs, parsed := parseDMParticipantIDs(conversationID)
 		if parsed {
-			expectedMembers := make(map[string]struct{}, len(participantIDs))
+			expectedMembers := make(exmaps.Set[string], len(participantIDs))
 			for _, participantID := range participantIDs {
-				expectedMembers[participantID] = struct{}{}
+				expectedMembers.Add(participantID)
 			}
 			membersAreFull = len(memberMap) >= len(expectedMembers)
 		} else {
 			membersAreFull = len(memberMap) >= 2
 		}
+	}
+
+	selfUserID := tc.currentUserID()
+	removedFromGroup := isGroup && isXChatGroupRemovedForSelf(detail, selfUserID, membersAreFull)
+	keepRemovedReadOnly := removedFromGroup && !tc.isSharedGroupPortal(ctx, conversationID)
+	if keepRemovedReadOnly {
+		memberMap.Set(bridgev2.ChatMember{
+			EventSender: tc.MakeEventSender(selfUserID),
+			Membership:  event.MembershipJoin,
+			PowerLevel:  ptr.Ptr(xchatMemberPowerLevel),
+		})
 	}
 
 	info := &bridgev2.ChatInfo{
@@ -488,7 +504,17 @@ func (tc *TwitterClient) xchatItemToChatInfo(ctx context.Context, item *response
 
 	if isGroup {
 		info.Type = ptr.Ptr(database.RoomTypeDefault)
-		info.Members.PowerLevels = xchatGroupPowerLevels(detail.GroupMetadata)
+		switch {
+		case keepRemovedReadOnly:
+			info.Members.PowerLevels = xchatRemovedGroupPowerLevels()
+			info.ExtraUpdates = bridgev2.MergeExtraUpdaters(info.ExtraUpdates, setXChatRemovedFromGroup(true))
+		case membersAreFull && !removedFromGroup:
+			info.Members.PowerLevels = xchatGroupPowerLevels(detail.GroupMetadata, true)
+			info.ExtraUpdates = bridgev2.MergeExtraUpdaters(info.ExtraUpdates, setXChatRemovedFromGroup(false))
+			tc.clearDeletedRemovedGroup(ctx, conversationID)
+		default:
+			info.Members.PowerLevels = xchatGroupPowerLevels(detail.GroupMetadata, removedFromGroup)
+		}
 		if conv != nil && conv.AvatarImageHttps != "" {
 			info.Avatar = tc.makeGroupAvatar(conversationID, conv.AvatarImageHttps, "")
 		} else if detail.GroupMetadata != nil && detail.GroupMetadata.GroupAvatarURL != "" {
@@ -967,14 +993,43 @@ func (tc *TwitterClient) syncDMBlock(ctx context.Context, portal *bridgev2.Porta
 // members, and everyone edits the group info and adds members unless X restricts that to admins.
 // The homeserver defaults (100 for power levels, 50 for name and avatar) would otherwise block
 // actions X allows.
-func xchatGroupPowerLevels(metadata *response.XChatGroupMetadata) *bridgev2.PowerLevelOverrides {
+func xchatGroupPowerLevels(metadata *response.XChatGroupMetadata, unlockRemoved bool) *bridgev2.PowerLevelOverrides {
 	overrides := &bridgev2.PowerLevelOverrides{
 		Kick:   ptr.Ptr(xchatAdminPowerLevel),
 		Events: map[event.Type]int{event.StatePowerLevels: xchatAdminPowerLevel},
 	}
+	if unlockRemoved {
+		overrides.EventsDefault = ptr.Ptr(xchatMemberPowerLevel)
+		overrides.StateDefault = ptr.Ptr(xchatAdminPowerLevel)
+		overrides.Ban = ptr.Ptr(xchatAdminPowerLevel)
+		overrides.Redact = ptr.Ptr(xchatAdminPowerLevel)
+		overrides.Events[event.EventMessage] = xchatMemberPowerLevel
+		overrides.Events[event.EventEncrypted] = xchatMemberPowerLevel
+		overrides.Events[event.EventReaction] = xchatMemberPowerLevel
+		overrides.Events[event.EventRedaction] = xchatMemberPowerLevel
+		overrides.Events[event.BeeperDeleteChat] = xchatMemberPowerLevel
+		overrides.Events[event.StateBeeperDisappearingTimer] = xchatAdminPowerLevel
+	}
 	// Without group metadata the response is partial, so keep the current group info and invite levels.
 	if metadata == nil {
-		return overrides
+		if unlockRemoved {
+			overrides.Custom = func(content *event.PowerLevelsEventContent) bool {
+				if content.Invite() < xchatLockedPowerLevel {
+					return false
+				}
+				content.InvitePtr = ptr.Ptr(xchatMemberPowerLevel)
+				return true
+			}
+			return overrides
+		}
+		return &bridgev2.PowerLevelOverrides{
+			Custom: func(content *event.PowerLevelsEventContent) bool {
+				if content.EventsDefault >= xchatLockedPowerLevel {
+					return false
+				}
+				return overrides.Apply("", content)
+			},
+		}
 	}
 	editInfoLevel, inviteLevel := xchatMemberPowerLevel, xchatMemberPowerLevel
 	if metadata.AdminSettings != nil {
@@ -989,5 +1044,167 @@ func xchatGroupPowerLevels(metadata *response.XChatGroupMetadata) *bridgev2.Powe
 	overrides.Events[event.StateRoomName] = editInfoLevel
 	overrides.Events[event.StateRoomAvatar] = editInfoLevel
 	overrides.Events[event.StateTopic] = editInfoLevel
+	if !unlockRemoved {
+		return &bridgev2.PowerLevelOverrides{
+			Custom: func(content *event.PowerLevelsEventContent) bool {
+				if content.EventsDefault >= xchatLockedPowerLevel {
+					return false
+				}
+				return overrides.Apply("", content)
+			},
+		}
+	}
 	return overrides
+}
+
+func xchatRemovedGroupPowerLevels() *bridgev2.PowerLevelOverrides {
+	return &bridgev2.PowerLevelOverrides{
+		EventsDefault: ptr.Ptr(xchatLockedPowerLevel),
+		StateDefault:  ptr.Ptr(xchatLockedPowerLevel),
+		Invite:        ptr.Ptr(xchatLockedPowerLevel),
+		Kick:          ptr.Ptr(xchatLockedPowerLevel),
+		Ban:           ptr.Ptr(xchatLockedPowerLevel),
+		Redact:        ptr.Ptr(xchatLockedPowerLevel),
+		Events: map[event.Type]int{
+			event.EventMessage:                 xchatLockedPowerLevel,
+			event.EventEncrypted:               xchatLockedPowerLevel,
+			event.EventReaction:                xchatLockedPowerLevel,
+			event.EventRedaction:               xchatLockedPowerLevel,
+			event.StatePowerLevels:             xchatLockedPowerLevel,
+			event.StateRoomName:                xchatLockedPowerLevel,
+			event.StateRoomAvatar:              xchatLockedPowerLevel,
+			event.StateTopic:                   xchatLockedPowerLevel,
+			event.StateBeeperDisappearingTimer: xchatLockedPowerLevel,
+			event.BeeperDeleteChat:             xchatMemberPowerLevel,
+		},
+	}
+}
+
+func isXChatGroupDetail(detail response.XChatConversationDetail) bool {
+	return strings.HasPrefix(detail.ConversationID, "g") || detail.GroupMetadata != nil ||
+		len(detail.GroupMembersResults) > 0 || len(detail.GroupAdminsResults) > 0 ||
+		len(detail.GroupRemovedUsers) > 0
+}
+
+func xchatGroupMembersAreFull(detail response.XChatConversationDetail) bool {
+	if len(detail.GroupMembersResults) == 0 {
+		return false
+	}
+	for _, memberResult := range detail.GroupMembersResults {
+		if memberID, _ := xchatUserFromResult(memberResult); memberID == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func xchatUserResultsContain(results []response.XChatUserResult, userID string) bool {
+	for _, r := range results {
+		if id, _ := xchatUserFromResult(r); id == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func isXChatGroupRemovedForSelf(detail response.XChatConversationDetail, selfUserID string, membersAreFull bool) bool {
+	if selfUserID == "" {
+		return false
+	}
+	if xchatUserResultsContain(detail.GroupMembersResults, selfUserID) {
+		return false
+	}
+	if xchatUserResultsContain(detail.GroupRemovedUsers, selfUserID) {
+		return true
+	}
+	return membersAreFull
+}
+
+func setXChatRemovedFromGroup(removed bool) bridgev2.ExtraUpdater[*bridgev2.Portal] {
+	return func(_ context.Context, portal *bridgev2.Portal) bool {
+		meta, ok := portal.Metadata.(*PortalMetadata)
+		if !ok || meta == nil || meta.XChatRemovedFromGroup == removed {
+			return false
+		}
+		meta.XChatRemovedFromGroup = removed
+		return true
+	}
+}
+
+func (tc *TwitterClient) isSharedGroupPortal(ctx context.Context, conversationID string) bool {
+	if tc.connector == nil || tc.connector.br == nil || tc.userLogin == nil || tc.connector.br.Config.SplitPortals {
+		return false
+	}
+	logins, err := tc.connector.br.GetUserLoginsInPortal(ctx, tc.MakePortalKeyFromID(conversationID))
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(logins, func(login *bridgev2.UserLogin) bool {
+		return login != nil && login.ID != tc.userLogin.ID
+	})
+}
+
+func (tc *TwitterClient) isDeletedRemovedGroup(conversationID string) bool {
+	if tc.userLogin == nil || conversationID == "" {
+		return false
+	}
+	meta, ok := tc.userLogin.Metadata.(*UserLoginMetadata)
+	if !ok || meta == nil {
+		return false
+	}
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
+	return meta.DeletedRemovedGroups.Has(conversationID)
+}
+
+func (tc *TwitterClient) markDeletedRemovedGroup(ctx context.Context, conversationID string) error {
+	if tc.userLogin == nil || conversationID == "" {
+		return nil
+	}
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
+	meta, ok := tc.userLogin.Metadata.(*UserLoginMetadata)
+	if !ok || meta == nil || meta.DeletedRemovedGroups.Has(conversationID) {
+		return nil
+	}
+	if meta.DeletedRemovedGroups == nil {
+		meta.DeletedRemovedGroups = make(exmaps.Set[string])
+	}
+	meta.DeletedRemovedGroups.Add(conversationID)
+	if err := tc.userLogin.Save(ctx); err != nil {
+		meta.DeletedRemovedGroups.Remove(conversationID)
+		return err
+	}
+	return nil
+}
+
+func (tc *TwitterClient) clearDeletedRemovedGroup(ctx context.Context, conversationID string) {
+	if tc.userLogin == nil || conversationID == "" {
+		return
+	}
+	tc.saveLock.Lock()
+	defer tc.saveLock.Unlock()
+	meta, ok := tc.userLogin.Metadata.(*UserLoginMetadata)
+	if !ok || meta == nil || !meta.DeletedRemovedGroups.Has(conversationID) {
+		return
+	}
+	meta.DeletedRemovedGroups.Remove(conversationID)
+	if err := tc.userLogin.Save(ctx); err != nil {
+		meta.DeletedRemovedGroups.Add(conversationID)
+		zerolog.Ctx(ctx).Warn().Err(err).Str("conversation_id", conversationID).Msg("Failed to clear deleted removed group tombstone")
+	}
+}
+
+func (tc *TwitterClient) shouldSkipDeletedRemovedGroupItem(item *response.XChatInboxItem) bool {
+	if item == nil {
+		return false
+	}
+	detail := item.ConversationDetail
+	if !tc.isDeletedRemovedGroup(detail.ConversationID) {
+		return false
+	}
+	isGroup := isXChatGroupDetail(detail)
+	membersAreFull := xchatGroupMembersAreFull(detail)
+	removedFromGroup := isGroup && isXChatGroupRemovedForSelf(detail, tc.currentUserID(), membersAreFull)
+	return !(isGroup && membersAreFull && !removedFromGroup)
 }

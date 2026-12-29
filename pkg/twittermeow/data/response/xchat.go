@@ -156,6 +156,7 @@ type XChatInboxItem struct {
 	HasMore                            bool                        `json:"has_more,omitempty"`
 	LatestPinnedMessageEvents          []string                    `json:"latest_pinned_message_events,omitempty"`
 	PMKBundle                          []json.RawMessage           `json:"pmk_bundle,omitempty"`
+	IsDeletedByViewer                  bool                        `json:"is_deleted_by_viewer,omitzero"`
 }
 
 func (item *XChatInboxItem) UnmarshalJSON(data []byte) error {
@@ -208,7 +209,7 @@ type XChatConversationDetail struct {
 	GroupMetadata                      *XChatGroupMetadata `json:"group_metadata,omitempty"`
 	GroupAdminsResults                 []XChatUserResult   `json:"group_admins_results,omitempty"`
 	GroupMembersResults                []XChatUserResult   `json:"group_members_results,omitempty"`
-	GroupRemovedUsers                  []XChatUserResult   `json:"group_removed_users,omitempty"`
+	GroupRemovedUsers                  []XChatUserResult   `json:"group_removed_users_results,omitempty"`
 	GroupJoinRequestedUsers            []XChatUserResult   `json:"group_join_requested_users,omitempty"`
 	LatestGroupTitleChangeMessageEvent string              `json:"latest_group_title_change_message_event,omitempty"`
 	MessageTTLMsec                     string              `json:"message_ttl_msec,omitempty"`
