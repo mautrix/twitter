@@ -277,9 +277,6 @@ func mergeXChatEditData(original, edit *types.MessageData) types.MessageData {
 	if edit.RecipientID != "" {
 		merged.RecipientID = edit.RecipientID
 	}
-	if edit.ConversationKeyVersion != "" {
-		merged.ConversationKeyVersion = edit.ConversationKeyVersion
-	}
 	return merged
 }
 
