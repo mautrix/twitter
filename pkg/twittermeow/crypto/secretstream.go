@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -92,23 +93,36 @@ func SecretstreamDecrypt(ciphertext io.Reader, key []byte, writeTo io.Writer) (i
 	buf := make([]byte, encryptedChunkSize)
 	var size int
 	for {
-		// This will return ErrUnexpectedEOF on the last chunk, but we ignore it because n won't be 0
-		n, err := io.ReadFull(ciphertext, buf)
-		if err != nil && n == 0 {
+		n, err := readChunk(ciphertext, buf)
+		if err != nil && (!errors.Is(err, io.EOF) || n == 0) {
 			return 0, fmt.Errorf("read chunk at %d: %w", size, err)
 		}
-		chunk, tag, err := dec.Pull(buf[:n])
-		if err != nil {
-			return 0, fmt.Errorf("decrypt chunk at %d: %w", size, err)
+		chunk, tag, decErr := dec.Pull(buf[:n])
+		if decErr != nil {
+			return 0, fmt.Errorf("decrypt chunk at %d: %w", size, decErr)
 		}
-		_, err = writeTo.Write(chunk)
-		if err != nil {
-			return 0, fmt.Errorf("write decrypted chunk at %d: %w", size, err)
+		_, writeErr := writeTo.Write(chunk)
+		if writeErr != nil {
+			return 0, fmt.Errorf("write decrypted chunk at %d: %w", size, writeErr)
 		}
 		size += n
 		if tag == secretstream.TagFinal {
 			break
+		} else if errors.Is(err, io.EOF) {
+			return 0, fmt.Errorf("read chunk at %d: %w", size, err)
 		}
 	}
 	return size, nil
+}
+
+func readChunk(r io.Reader, buf []byte) (int, error) {
+	var n int
+	for n < len(buf) {
+		read, err := r.Read(buf[n:])
+		n += read
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
