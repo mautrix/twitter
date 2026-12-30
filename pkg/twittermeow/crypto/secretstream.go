@@ -91,21 +91,23 @@ func SecretstreamDecrypt(ciphertext io.Reader, key []byte, writeTo io.Writer) (i
 	const encryptedChunkSize = SecretstreamChunkSize + SecretstreamABytes
 	buf := make([]byte, encryptedChunkSize)
 	var size int
+	var prevTag byte
 	for {
 		// This will return ErrUnexpectedEOF on the last chunk, but we ignore it because n won't be 0
-		n, err := io.ReadFull(ciphertext, buf)
-		if err != nil && n == 0 {
-			return 0, fmt.Errorf("read chunk at %d: %w", size, err)
+		n, readErr := io.ReadFull(ciphertext, buf)
+		if readErr != nil && n == 0 {
+			return 0, fmt.Errorf("read chunk at %d (prev_tag=%d): %w", size, prevTag, readErr)
 		}
 		chunk, tag, err := dec.Pull(buf[:n])
 		if err != nil {
-			return 0, fmt.Errorf("decrypt chunk at %d: %w", size, err)
+			return 0, fmt.Errorf("decrypt chunk at %d (chunk_bytes=%d, read_err=%v, prev_tag=%d): %w", size, n, readErr, prevTag, err)
 		}
 		_, err = writeTo.Write(chunk)
 		if err != nil {
 			return 0, fmt.Errorf("write decrypted chunk at %d: %w", size, err)
 		}
 		size += n
+		prevTag = tag
 		if tag == secretstream.TagFinal {
 			break
 		}

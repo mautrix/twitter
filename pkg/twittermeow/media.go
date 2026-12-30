@@ -516,7 +516,8 @@ func (c *Client) DownloadXChatMedia(
 	size, err = crypto.SecretstreamDecrypt(resp.Body, mediaKey, into)
 	_ = resp.Body.Close()
 	if err != nil {
-		return 0, fmt.Errorf("decrypt media: %w", err)
+		return 0, fmt.Errorf("decrypt media (status=%d, content_length=%d, content_type=%q, has_key_info=%t): %w",
+			resp.StatusCode, resp.ContentLength, resp.Header.Get("Content-Type"), keyInfo != nil, err)
 	}
 
 	return size, nil
