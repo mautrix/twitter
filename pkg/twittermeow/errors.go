@@ -20,6 +20,7 @@ var (
 	ErrAccountAccessRequired = errors.New("redirected to account access page")
 
 	ErrXChatMediaSizeUnsupported = errors.New("media size rejected by X Chat")
+	ErrMediaNotFound             = errors.New("media not found")
 )
 
 type TwitterError struct {

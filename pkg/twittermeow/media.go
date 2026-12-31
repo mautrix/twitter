@@ -510,6 +510,9 @@ func (c *Client) DownloadXChatMedia(
 		DontReadBody: true,
 	})
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return 0, fmt.Errorf("download request: %w: %w", ErrMediaNotFound, err)
+		}
 		return 0, fmt.Errorf("download request: %w", err)
 	}
 

@@ -2,13 +2,17 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/mediaproxy"
+
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 )
 
 var _ bridgev2.DirectMediableNetwork = (*TwitterConnector)(nil)
@@ -71,6 +75,9 @@ func (tc *TwitterConnector) downloadEncryptedMedia(ctx context.Context, info *En
 		Callback: func(w *os.File) (*mediaproxy.FileMeta, error) {
 			_, err := client.client.DownloadXChatMedia(ctx, info.ConversationID, info.MediaHashKey, info.KeyVersion, info.KeyInfo, w)
 			if err != nil {
+				if errors.Is(err, twittermeow.ErrMediaNotFound) {
+					return nil, mautrix.MNotFound.WithMessage("Media not found")
+				}
 				return nil, fmt.Errorf("download and decrypt XChat media: %w", err)
 			}
 			return &mediaproxy.FileMeta{}, nil
