@@ -261,14 +261,17 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 		position++
 
 		converted := &types.Attachment{}
+		var useLegacyImageURL bool
 		if att.Media != nil {
 			media := att.Media
+			mediaType := payload.MediaType(ptr.Val(media.Type))
 			legacyURL := strings.TrimSpace(ptr.Val(media.LegacyMediaUrlHttps))
+			useLegacyImageURL = mediaType == payload.MediaTypeImage && legacyURL != ""
 			if legacyURL == "" {
 				legacyURL = strings.TrimSpace(ptr.Val(media.LegacyMediaPreviewUrl))
 			}
 			mediaHashKey := ptr.Val(media.MediaHashKey)
-			if legacyURL != "" {
+			if useLegacyImageURL {
 				mediaHashKey = ""
 			}
 			info := types.AttachmentInfo{
@@ -287,7 +290,6 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 			}
 			info.VideoInfo.DurationMillis = int(ptr.Val(media.DurationMillis))
 
-			mediaType := payload.MediaType(ptr.Val(media.Type))
 			switch mediaType {
 			case payload.MediaTypeImage:
 				info.Type = "photo"
@@ -349,7 +351,7 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 
 		switch {
 		case att.Media != nil:
-			if strings.TrimSpace(ptr.Val(att.Media.LegacyMediaUrlHttps)) == "" && strings.TrimSpace(ptr.Val(att.Media.LegacyMediaPreviewUrl)) == "" {
+			if !useLegacyImageURL {
 				converted.XChatKeyInfo = crypto.NewAttachmentKeyInfo(evt, mce, att.Media.AttachmentId, index)
 			}
 		case att.Url != nil:
