@@ -25,7 +25,9 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -590,15 +592,6 @@ func (tc *TwitterClient) twitterAttachmentToMatrix(ctx context.Context, portal *
 			var variantURL string
 			if err == nil {
 				variantURL = highestBitRateVariant.URL
-				if isGif {
-					guessedMime = "video/mp4"
-					msgType = event.MsgVideo
-				}
-			} else if isGif && attachmentInfo.MediaHashKey == "" {
-				isGif = false
-				clear(extraInfo)
-				guessedMime = "image/jpeg"
-				msgType = event.MsgImage
 			}
 			zerolog.Ctx(ctx).Debug().
 				Err(err).
@@ -607,6 +600,24 @@ func (tc *TwitterClient) twitterAttachmentToMatrix(ctx context.Context, portal *
 			attachmentURL = resolveLegacyAttachmentURL(attachmentInfo, variantURL)
 			if attachmentURL == "" {
 				return nil, nil, fmt.Errorf("no media URL available (variant_err=%v, variant_url=%q, media_url_https=%q, media_url=%q, expanded_url=%q, url=%q)", err, variantURL, attachmentInfo.MediaURLHTTPS, attachmentInfo.MediaURL, attachmentInfo.ExpandedURL, attachmentInfo.URL)
+			}
+			if isGif {
+				if err == nil {
+					guessedMime = "video/mp4"
+					msgType = event.MsgVideo
+				} else if attachmentInfo.MediaHashKey == "" {
+					switch urlPathExt(attachmentURL) {
+					case ".mp4":
+						guessedMime = "video/mp4"
+						msgType = event.MsgVideo
+					case ".gif":
+					default:
+						isGif = false
+						clear(extraInfo)
+						guessedMime = "image/jpeg"
+						msgType = event.MsgImage
+					}
+				}
 			}
 		}
 	} else if attachment.File != nil {
@@ -729,6 +740,14 @@ func addFileExtension(body *string, mimeType string) {
 	if ext != "" && !strings.HasSuffix(*body, ext) {
 		*body += ext
 	}
+}
+
+func urlPathExt(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(path.Ext(parsed.Path))
 }
 
 func resolveLegacyAttachmentURL(info *types.AttachmentInfo, variantURL string) string {
