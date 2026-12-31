@@ -263,14 +263,17 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 		converted := &types.Attachment{}
 		if att.Media != nil {
 			media := att.Media
-			legacyURL := ptr.Val(media.LegacyMediaUrlHttps)
-			if legacyURL == "" {
-				legacyURL = ptr.Val(media.LegacyMediaPreviewUrl)
+			legacyURL := strings.TrimSpace(ptr.Val(media.LegacyMediaUrlHttps))
+			mediaHashKey := ptr.Val(media.MediaHashKey)
+			if legacyURL != "" {
+				mediaHashKey = ""
+			} else {
+				legacyURL = strings.TrimSpace(ptr.Val(media.LegacyMediaPreviewUrl))
 			}
 			info := types.AttachmentInfo{
 				IDStr:         ptr.Val(media.AttachmentId),
 				MediaURLHTTPS: legacyURL,
-				MediaHashKey:  ptr.Val(media.MediaHashKey),
+				MediaHashKey:  mediaHashKey,
 				Filename:      ptr.Val(media.Filename),
 				FilesizeBytes: ptr.Val(media.FilesizeBytes),
 			}
