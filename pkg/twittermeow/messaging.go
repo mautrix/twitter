@@ -1237,7 +1237,7 @@ func (c *Client) SetXChatConversationTTL(ctx context.Context, conversationID str
 	return nil
 }
 
-// DeleteXChatConversation deletes a conversation via the XChat ConversationDeletion GraphQL endpoint.
+// DeleteXChatConversation deletes a conversation via the XChat ConversationDeleteMutation GraphQL endpoint.
 func (c *Client) DeleteXChatConversation(ctx context.Context, conversationID string) error {
 	if conversationID == "" {
 		return fmt.Errorf("conversation ID is required")

@@ -300,13 +300,13 @@ func NewUnmuteConversationMutationPayload(vars UnmuteConversationMutationVariabl
 	}
 }
 
-// DeleteConversationMutationVariables contains the variables for the ConversationDeletion mutation
+// DeleteConversationMutationVariables contains the variables for the ConversationDeleteMutation mutation
 type DeleteConversationMutationVariables struct {
 	ConversationID   string                         `json:"conversation_id"`
 	ActionSignatures []DeleteMessageActionSignature `json:"action_signatures"`
 }
 
-// DeleteConversationMutationPayload is the full payload for the ConversationDeletion GraphQL request
+// DeleteConversationMutationPayload is the full payload for the ConversationDeleteMutation GraphQL request
 type DeleteConversationMutationPayload struct {
 	OperationName string                              `json:"operationName"`
 	Variables     DeleteConversationMutationVariables `json:"variables"`
@@ -316,9 +316,9 @@ type DeleteConversationMutationPayload struct {
 // NewDeleteConversationMutationPayload creates a new DeleteConversationMutationPayload with default extensions
 func NewDeleteConversationMutationPayload(vars DeleteConversationMutationVariables) *DeleteConversationMutationPayload {
 	ext := DefaultApolloExtensions()
-	ext.PersistedQuery.Sha256Hash = "9nsAnKrQvpifR3UmdtIdOg"
+	ext.PersistedQuery.Sha256Hash = endpoints.DELETE_CONVERSATION_MUTATION_HASH
 	return &DeleteConversationMutationPayload{
-		OperationName: "ConversationDeletion",
+		OperationName: "ConversationDeleteMutation",
 		Variables:     vars,
 		Extensions:    ext,
 	}
