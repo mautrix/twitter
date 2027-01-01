@@ -300,13 +300,13 @@ func NewUnmuteConversationMutationPayload(vars UnmuteConversationMutationVariabl
 	}
 }
 
-// DeleteConversationMutationVariables contains the variables for the ConversationDeletion mutation
+// DeleteConversationMutationVariables contains the variables for the ConversationDeleteMutation mutation
 type DeleteConversationMutationVariables struct {
 	ConversationID   string                         `json:"conversation_id"`
 	ActionSignatures []DeleteMessageActionSignature `json:"action_signatures"`
 }
 
-// DeleteConversationMutationPayload is the full payload for the ConversationDeletion GraphQL request
+// DeleteConversationMutationPayload is the full payload for the ConversationDeleteMutation GraphQL request
 type DeleteConversationMutationPayload struct {
 	OperationName string                              `json:"operationName"`
 	Variables     DeleteConversationMutationVariables `json:"variables"`
