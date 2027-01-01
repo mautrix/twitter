@@ -276,7 +276,7 @@ func (c *Client) CreateXChatDMKey(ctx context.Context, conversationID string) er
 		return err
 	}
 	respBody, err := c.postXChatGroupMutation(ctx, endpoints.ADD_CONVERSATION_KEYS_URL,
-		payload.NewGroupMutationPayload("AddEncryptedConversationKeysMutation", "F29KnUNMCNhCDFDgJhdhyA", payload.AddEncryptedConversationKeysMutationVariables{
+		payload.NewGroupMutationPayload("AddEncryptedConversationKeysMutation", endpoints.ADD_CONVERSATION_KEYS_HASH, payload.AddEncryptedConversationKeysMutationVariables{
 			ConversationID:              conversationID,
 			ConversationKeyVersion:      rotated.key.KeyVersion,
 			ConversationParticipantKeys: rotated.variableKeys(),

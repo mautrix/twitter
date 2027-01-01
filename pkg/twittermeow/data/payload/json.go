@@ -316,9 +316,9 @@ type DeleteConversationMutationPayload struct {
 // NewDeleteConversationMutationPayload creates a new DeleteConversationMutationPayload with default extensions
 func NewDeleteConversationMutationPayload(vars DeleteConversationMutationVariables) *DeleteConversationMutationPayload {
 	ext := DefaultApolloExtensions()
-	ext.PersistedQuery.Sha256Hash = "9nsAnKrQvpifR3UmdtIdOg"
+	ext.PersistedQuery.Sha256Hash = endpoints.DELETE_CONVERSATION_MUTATION_HASH
 	return &DeleteConversationMutationPayload{
-		OperationName: "ConversationDeletion",
+		OperationName: "ConversationDeleteMutation",
 		Variables:     vars,
 		Extensions:    ext,
 	}
