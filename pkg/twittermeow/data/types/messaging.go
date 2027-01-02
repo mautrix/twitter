@@ -66,6 +66,7 @@ type Message struct {
 }
 
 type MessageEdit Message
+type WelcomeMessageCreate Message
 
 type ReplyData struct {
 	ID          string `json:"id,omitempty"`
@@ -115,6 +116,15 @@ type ConversationMetadataUpdate struct {
 	AffectsSort    bool   `json:"affects_sort,omitempty"`
 	ConversationID string `json:"conversation_id,omitempty"`
 }
+
+type DisableNotifications struct {
+	ID             string `json:"id,omitempty"`
+	Time           string `json:"time,omitempty"`
+	AffectsSort    bool   `json:"affects_sort,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+}
+
+type EnableNotifications DisableNotifications
 
 type ConversationCreate struct {
 	ID             string `json:"id,omitempty"`
@@ -229,6 +239,16 @@ type MessagesDeleted struct {
 	MessageID            string `json:"message_id,omitempty"`
 	MessageCreateEventID string `json:"message_create_event_id,omitempty"`
 }
+
+type MessageMarkAsSpam struct {
+	ID             string            `json:"id,omitempty"`
+	Time           string            `json:"time,omitempty"`
+	AffectsSort    bool              `json:"affects_sort,omitempty"`
+	ConversationID string            `json:"conversation_id,omitempty"`
+	Messages       []MessagesDeleted `json:"messages,omitempty"`
+}
+
+type MessageUnmarkAsSpam MessageMarkAsSpam
 
 type TrustConversation struct {
 	ID             string `json:"id,omitempty"`

@@ -792,6 +792,8 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 	switch e := evt.(type) {
 	case *types.Message:
 		conversationID = e.ConversationID
+	case *types.WelcomeMessageCreate:
+		conversationID = e.ConversationID
 	case *types.MessageReactionCreate:
 		conversationID = e.ConversationID
 	case *types.MessageReactionDelete:
@@ -859,6 +861,8 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 	switch e := evt.(type) {
 	case *types.Message:
 		return tc.handlePollingMessage(e, inbox, portalKey, portal)
+	case *types.WelcomeMessageCreate:
+		return tc.handlePollingMessage((*types.Message)(e), inbox, portalKey, portal)
 	case *types.MessageReactionCreate:
 		reaction := (*types.MessageReaction)(e)
 		wrappedEvt := tc.wrapReaction(reaction, portalKey, bridgev2.RemoteEventReaction)
