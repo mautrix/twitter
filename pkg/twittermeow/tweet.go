@@ -77,19 +77,24 @@ func ExtractPostIDFromURL(rawURL string) string {
 	return ""
 }
 
-func extractPostMediaIDFromURL(rawURL string) string {
+func parsePostMediaURL(rawURL string) (string, int) {
 	parts := parsePostURLParts(rawURL)
 	if len(parts) < 5 || !isValidPostHandle(parts[0]) || (parts[1] != "status" && parts[1] != "statuses") || !isValidPostID(parts[2]) {
-		return ""
+		return "", 0
 	}
 	if parts[3] != "photo" && parts[3] != "video" {
-		return ""
+		return "", 0
 	}
 	idx, err := strconv.Atoi(parts[4])
 	if err != nil || idx < 1 {
-		return ""
+		return "", 0
 	}
-	return parts[2]
+	return parts[2], idx
+}
+
+func extractPostMediaIDFromURL(rawURL string) string {
+	postID, _ := parsePostMediaURL(rawURL)
+	return postID
 }
 
 func unwrapXChatPostResult(res *response.XChatPostResult) *response.XChatPostResult {
@@ -192,7 +197,12 @@ func extractMediaImage(results *response.XChatMediaResults) *types.AttachmentInf
 	}
 }
 
-func extractPostMedia(post *response.XChatPostResult) []types.AttachmentInfo {
+func extractPostMedia(post *response.XChatPostResult, mediaIndex int) []types.AttachmentInfo {
+	if mediaIndex >= 1 && mediaIndex <= len(post.MediaEntities) {
+		if info := extractMediaImage(post.MediaEntities[mediaIndex-1].MediaResults); info != nil {
+			return []types.AttachmentInfo{*info}
+		}
+	}
 	for _, media := range post.MediaEntities {
 		if info := extractMediaImage(media.MediaResults); info != nil {
 			return []types.AttachmentInfo{*info}
@@ -236,7 +246,8 @@ func (c *Client) GetTweetPreview(ctx context.Context, restID, postURL string) (*
 		screenName = strings.TrimSpace(post.Core.UserResults.Result.Core.ScreenName)
 	}
 	postText := extractPostText(post)
-	media := extractPostMedia(post)
+	_, mediaIndex := parsePostMediaURL(postURL)
+	media := extractPostMedia(post, mediaIndex)
 	if authorName == "" && postText == "" && len(media) == 0 {
 		return nil, nil
 	}
