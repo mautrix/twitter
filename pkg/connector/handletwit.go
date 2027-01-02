@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -994,10 +995,18 @@ func (tc *TwitterClient) handlePollingMessage(
 				Msg("Failed to get chat info for polling message")
 			return false
 		}
-		tc.expectMuteEchoForChatInfo(ctx, portal, chatInfo)
+		var queuedMuteEcho atomic.Bool
+		chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, func(ctx context.Context, portal *bridgev2.Portal) bool {
+			if portal.MXID == "" && tc.expectMuteEchoForChatInfo(ctx, portal, chatInfo) {
+				queuedMuteEcho.Store(true)
+			}
+			return false
+		})
 		// FIXME this is wrong, CreateMatrixRoom should not be called manually
 		if err := portal.CreateMatrixRoom(ctx, tc.userLogin, chatInfo); err != nil {
-			tc.clearPendingMuteEchoes(portal.ID)
+			if queuedMuteEcho.Load() {
+				tc.clearPendingMuteEchoes(portal.ID)
+			}
 			log.Warn().
 				Err(err).
 				Msg("Failed to create Matrix room for polling message")

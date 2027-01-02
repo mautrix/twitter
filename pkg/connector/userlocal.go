@@ -118,29 +118,29 @@ func (tc *TwitterClient) expectMuteEcho(ctx context.Context, portal *bridgev2.Po
 	tc.expectMuteEchoUntil(ctx, portal, mutedUntil)
 }
 
-func (tc *TwitterClient) expectMuteEchoForChatInfo(ctx context.Context, portal *bridgev2.Portal, info *bridgev2.ChatInfo) {
+func (tc *TwitterClient) expectMuteEchoForChatInfo(ctx context.Context, portal *bridgev2.Portal, info *bridgev2.ChatInfo) bool {
 	if info == nil || info.UserLocal == nil || info.UserLocal.MutedUntil == nil {
-		return
+		return false
 	}
-	tc.expectMuteEchoUntil(ctx, portal, *info.UserLocal.MutedUntil)
+	return tc.expectMuteEchoUntil(ctx, portal, *info.UserLocal.MutedUntil)
 }
 
-func (tc *TwitterClient) expectMuteEchoUntil(ctx context.Context, portal *bridgev2.Portal, mutedUntil time.Time) {
+func (tc *TwitterClient) expectMuteEchoUntil(ctx context.Context, portal *bridgev2.Portal, mutedUntil time.Time) bool {
 	if !portal.Bridge.Config.BridgeMute {
-		return
+		return false
 	}
 	norm := normalizeRemoteMutedUntil(mutedUntil)
 	if portal.MXID == "" {
 		if !norm.After(time.Now()) {
-			return
+			return false
 		}
 	} else if portal.Bridge.Config.MuteOnlyOnCreate {
-		return
+		return false
 	} else if prev, known := tc.remoteMuteUntil(ctx, portal); !known || normalizeRemoteMutedUntil(prev).Equal(norm) {
-		return
+		return false
 	}
 	if tc.userLogin.User.DoublePuppet(ctx) == nil {
-		return
+		return false
 	}
 	echoMuted := isMutedForever(norm)
 	tc.userLocalLock.Lock()
@@ -149,6 +149,7 @@ func (tc *TwitterClient) expectMuteEchoUntil(ctx context.Context, portal *bridge
 		tc.pendingMuteEchoes = make(map[networkid.PortalID][]bool)
 	}
 	tc.pendingMuteEchoes[portal.ID] = append(tc.pendingMuteEchoes[portal.ID], echoMuted)
+	return true
 }
 
 func (tc *TwitterClient) remoteMuteUntil(ctx context.Context, portal *bridgev2.Portal) (time.Time, bool) {
