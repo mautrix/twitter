@@ -123,7 +123,7 @@ func (tc *TwitterClient) catchupXChatConversationGap(
 	if count <= 0 {
 		count = defaultXChatGapCatchupMessages
 	}
-	resp, err := tc.fetchCompleteXChatForwardCatchup(ctx, conversationID, bridgev2.FetchMessagesParams{
+	resp, err := tc.fetchCompleteXChatForwardCatchup(ctx, conversationID, currentSequenceID, bridgev2.FetchMessagesParams{
 		Portal:        portal,
 		Forward:       true,
 		AnchorMessage: latestMessage,
