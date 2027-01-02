@@ -65,6 +65,7 @@ const (
 	GET_INBOX_PAGE_CONV_DATA_QUERY_URL = API_BASE_URL + "/graphql/4Jn5lELjrWZ-SYDxOx-S2A/GetInboxPageConversationDataQuery"
 	GET_USERS_BY_IDS_FOR_XCHAT_URL     = API_BASE_URL + "/graphql/Z5JAtnND9clU-zWgoUTvLg/GetUsersByIdsForXChat"
 	GET_CONVERSATION_PAGE_QUERY_URL    = API_BASE_URL + "/graphql/GX9ZijkxG8AqRMQVD7hMnQ/GetConversationPageQuery"
+	GET_POST_BY_ID_QUERY_URL           = API_BASE_URL + "/graphql/QoPMhPGFOm4u60hRNbYx3Q/GetPostById"
 	GET_PUBLIC_KEYS_QUERY_URL          = API_BASE_URL + "/graphql/C-YphxeIcPLOGtFNGhkuOw/GetPublicKeysQuery"
 	ADD_XCHAT_PUBLIC_KEY_MUTATION_HASH = "CQsk6GRuWAVabyXqqEG1sA"
 	ADD_XCHAT_PUBLIC_KEY_MUTATION_URL  = API_BASE_URL + "/graphql/" + ADD_XCHAT_PUBLIC_KEY_MUTATION_HASH + "/AddXChatPublicKeyMutation"
@@ -79,7 +80,6 @@ const (
 	JOT_CLIENT_EVENT_URL = API_BASE_URL + "/1.1/jot/client_event.json"
 	JOT_CES_P2_URL       = API_BASE_URL + "/1.1/jot/ces/p2"
 	VIEWER_CONTEXT_URL   = API_BASE_URL + "/1.1/graphql/viewer_context.json"
-	TWEET_OEMBED_URL     = "https://publish.twitter.com/oembed"
 
 	GUEST_ACTIVATE_URL                  = API_BASE_URL + "/1.1/guest/activate.json"
 	ONBOARDING_TASK_URL                 = API_BASE_URL + "/1.1/onboarding/task.json"

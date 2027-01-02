@@ -176,6 +176,7 @@ type AttachmentCardBindingValue struct {
 }
 
 type AttachmentTweet struct {
+	RestID      string                `json:"-"`
 	DisplayURL  string                `json:"display_url,omitempty"`
 	ExpandedURL string                `json:"expanded_url,omitempty"`
 	Status      AttachmentTweetStatus `json:"status,omitempty"`
