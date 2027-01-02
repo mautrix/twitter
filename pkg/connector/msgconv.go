@@ -1053,14 +1053,38 @@ func (tc *TwitterClient) attachmentCardToMatrix(ctx context.Context, portal *bri
 	return preview
 }
 
+func previewImageType(contentType string) (string, string, bool) {
+	if strings.TrimSpace(contentType) == "" {
+		return "image/jpeg", "image.jpeg", true
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(mediaType, "image/") {
+		return "", "", false
+	}
+	if exts, _ := mime.ExtensionsByType(mediaType); len(exts) > 0 {
+		switch mediaType {
+		case "image/jpeg":
+			return mediaType, "image.jpeg", true
+		default:
+			return mediaType, "image" + exts[0], true
+		}
+	}
+	return mediaType, "image", true
+}
+
 func (tc *TwitterClient) attachmentTweetToMatrix(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, tweet *types.AttachmentTweet) *event.BeeperLinkPreview {
 	matchedURL := tweet.ExpandedURL
-	if tweet.Status.FullText == "" && matchedURL != "" {
-		resolved, err := tc.client.GetTweetPreview(ctx, matchedURL)
+	if tweet.Status.FullText == "" && tweet.Status.User.Name == "" && len(tweet.Status.Entities.Media) == 0 && (tweet.RestID != "" || matchedURL != "") {
+		resolved, err := tc.client.GetTweetPreview(ctx, tweet.RestID, matchedURL)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch rich preview for XChat post attachment")
-		} else {
+		} else if resolved != nil {
 			tweet = resolved
+			if matchedURL == "" {
+				matchedURL = tweet.ExpandedURL
+			}
+		} else {
+			zerolog.Ctx(ctx).Debug().Msg("XChat post attachment unavailable for rich preview")
 		}
 	}
 
@@ -1081,22 +1105,31 @@ func (tc *TwitterClient) attachmentTweetToMatrix(ctx context.Context, portal *br
 				zerolog.Ctx(ctx).Err(err).Msg("failed to download tweet image")
 			} else {
 				defer resp.Body.Close()
-				linkPreview.ImageType = "image/jpeg"
-				linkPreview.ImageWidth = event.IntOrString(media.OriginalInfo.Width)
-				linkPreview.ImageHeight = event.IntOrString(media.OriginalInfo.Height)
-				linkPreview.ImageSize = event.IntOrString(resp.ContentLength)
-				linkPreview.ImageURL, _, err = intent.UploadMediaStream(ctx, portal.MXID, resp.ContentLength, false, func(file io.Writer) (*bridgev2.FileStreamResult, error) {
-					_, err := io.Copy(file, resp.Body)
-					if err != nil {
-						return nil, err
+				imageType, fileName, ok := previewImageType(resp.Header.Get("Content-Type"))
+				if !ok {
+					zerolog.Ctx(ctx).Warn().Str("content_type", resp.Header.Get("Content-Type")).Msg("Ignoring non-image tweet preview response")
+				} else {
+					linkPreview.ImageType = imageType
+					linkPreview.ImageWidth = event.IntOrString(media.OriginalInfo.Width)
+					linkPreview.ImageHeight = event.IntOrString(media.OriginalInfo.Height)
+					uploadSize := resp.ContentLength
+					if uploadSize < 0 {
+						uploadSize = -1
 					}
-					return &bridgev2.FileStreamResult{
-						MimeType: linkPreview.ImageType,
-						FileName: "image.jpeg",
-					}, nil
-				})
-				if err != nil {
-					zerolog.Ctx(ctx).Err(err).Msg("failed to upload tweet image to Matrix")
+					linkPreview.ImageURL, _, err = intent.UploadMediaStream(ctx, portal.MXID, uploadSize, false, func(file io.Writer) (*bridgev2.FileStreamResult, error) {
+						size, err := io.Copy(file, resp.Body)
+						if err != nil {
+							return nil, err
+						}
+						linkPreview.ImageSize = event.IntOrString(size)
+						return &bridgev2.FileStreamResult{
+							MimeType: imageType,
+							FileName: fileName,
+						}, nil
+					})
+					if err != nil {
+						zerolog.Ctx(ctx).Err(err).Msg("failed to upload tweet image to Matrix")
+					}
 				}
 			}
 		}

@@ -377,6 +377,107 @@ type PublicKeyWithTokenMap struct {
 	TokenMap              KeyStoreTokenMap       `json:"token_map"`
 }
 
+type GetPostByIdResponse struct {
+	Data struct {
+		TweetResultByRestID XChatPostResults `json:"tweet_result_by_rest_id"`
+	} `json:"data"`
+	Errors []XChatGraphQLError `json:"errors,omitempty"`
+}
+
+type XChatPostResults struct {
+	Result *XChatPostResult `json:"result,omitempty"`
+}
+
+type XChatPostResult struct {
+	Typename      string                 `json:"__typename,omitempty"`
+	RestID        string                 `json:"rest_id,omitempty"`
+	Tweet         *XChatPostResult       `json:"tweet,omitempty"`
+	Text          string                 `json:"text,omitempty"`
+	Entities      *XChatPostEntitySet    `json:"entities,omitempty"`
+	Core          *XChatPostCore         `json:"core,omitempty"`
+	Details       *XChatPostDetails      `json:"details,omitempty"`
+	NoteTweet     *XChatNoteTweet        `json:"note_tweet,omitempty"`
+	Article       *XChatPostArticle      `json:"article,omitempty"`
+	MediaEntities []XChatPostMediaEntity `json:"media_entities,omitempty"`
+	URLEntities   []XChatPostURLEntity   `json:"url_entities,omitempty"`
+	Legacy        *XChatPostLegacy       `json:"legacy,omitempty"`
+}
+
+type XChatPostCore struct {
+	UserResults *XChatUserResult `json:"user_results,omitempty"`
+}
+
+type XChatPostDetails struct {
+	FullText string `json:"full_text,omitempty"`
+}
+
+type XChatPostEntitySet struct {
+	URLs []XChatPostURLEntity `json:"urls,omitempty"`
+}
+
+type XChatPostURLEntity struct {
+	URL         string `json:"url,omitempty"`
+	ExpandedURL string `json:"expanded_url,omitempty"`
+	DisplayURL  string `json:"display_url,omitempty"`
+}
+
+type XChatNoteTweet struct {
+	NoteTweetResults *XChatNoteTweetResults `json:"note_tweet_results,omitempty"`
+}
+
+type XChatNoteTweetResults struct {
+	Result *XChatNoteTweetResult `json:"result,omitempty"`
+}
+
+type XChatNoteTweetResult struct {
+	Text      string              `json:"text,omitempty"`
+	EntitySet *XChatPostEntitySet `json:"entity_set,omitempty"`
+}
+
+type XChatPostArticle struct {
+	ArticleResults *XChatArticleResults `json:"article_results,omitempty"`
+}
+
+type XChatArticleResults struct {
+	Result *XChatArticleResult `json:"result,omitempty"`
+}
+
+type XChatArticleResult struct {
+	Title             string             `json:"title,omitempty"`
+	PreviewText       string             `json:"preview_text,omitempty"`
+	CoverMediaResults *XChatMediaResults `json:"cover_media_results,omitempty"`
+}
+
+type XChatPostMediaEntity struct {
+	URL          string             `json:"url,omitempty"`
+	MediaResults *XChatMediaResults `json:"media_results,omitempty"`
+}
+
+type XChatMediaResults struct {
+	Result *XChatMediaResult `json:"result,omitempty"`
+}
+
+type XChatMediaResult struct {
+	MediaInfo *XChatMediaInfo `json:"media_info,omitempty"`
+}
+
+type XChatMediaInfo struct {
+	OriginalImgURL    string           `json:"original_img_url,omitempty"`
+	OriginalImgWidth  int              `json:"original_img_width,omitempty"`
+	OriginalImgHeight int              `json:"original_img_height,omitempty"`
+	PreviewImage      *XChatMediaImage `json:"preview_image,omitempty"`
+}
+
+type XChatMediaImage struct {
+	OriginalImgURL    string `json:"original_img_url,omitempty"`
+	OriginalImgWidth  int    `json:"original_img_width,omitempty"`
+	OriginalImgHeight int    `json:"original_img_height,omitempty"`
+}
+
+type XChatPostLegacy struct {
+	RepostedStatusResults *XChatPostResults `json:"repostedStatusResults,omitempty"`
+}
+
 type XChatPublicKeyWithMeta struct {
 	Typename  string         `json:"__typename,omitempty"`
 	PublicKey XChatPublicKey `json:"public_key"`

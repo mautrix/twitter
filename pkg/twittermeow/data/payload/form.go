@@ -406,6 +406,26 @@ func (p *GetConversationPageQueryVariables) Encode() ([]byte, error) {
 	return []byte(values.Encode()), nil
 }
 
+type GetPostByIdQueryVariables struct {
+	RestID string `json:"rest_id"`
+}
+
+func NewGetPostByIdQueryVariables(restID string) *GetPostByIdQueryVariables {
+	return &GetPostByIdQueryVariables{
+		RestID: restID,
+	}
+}
+
+func (p *GetPostByIdQueryVariables) Encode() ([]byte, error) {
+	jsonVars, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	values := url.Values{}
+	values.Set("variables", string(jsonVars))
+	return []byte(values.Encode()), nil
+}
+
 type GetPublicKeysQueryVariables struct {
 	IDs                   []string `json:"ids"`
 	IncludeJuiceboxTokens bool     `json:"include_juicebox_tokens"`

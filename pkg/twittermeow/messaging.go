@@ -27,6 +27,21 @@ type FormEncoder interface {
 	Encode() ([]byte, error)
 }
 
+func formatXChatGraphQLErrors(opName string, errs []response.XChatGraphQLError) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	var graphQLError error = errs[0]
+	if len(errs) > 1 {
+		joined := make([]error, len(errs))
+		for i := range errs {
+			joined[i] = errs[i]
+		}
+		graphQLError = errors.Join(joined...)
+	}
+	return fmt.Errorf("%s returned GraphQL errors: %w", opName, graphQLError)
+}
+
 func decodeXChatQueryResponse[T any](body []byte, opName string) (*T, error) {
 	var errorResponse struct {
 		Errors []response.XChatGraphQLError `json:"errors,omitempty"`
@@ -34,16 +49,8 @@ func decodeXChatQueryResponse[T any](body []byte, opName string) (*T, error) {
 	if err := json.Unmarshal(body, &errorResponse); err != nil {
 		return nil, err
 	}
-	if len(errorResponse.Errors) > 0 {
-		var graphQLError error = errorResponse.Errors[0]
-		if len(errorResponse.Errors) > 1 {
-			errs := make([]error, len(errorResponse.Errors))
-			for i := range errorResponse.Errors {
-				errs[i] = errorResponse.Errors[i]
-			}
-			graphQLError = errors.Join(errs...)
-		}
-		return nil, fmt.Errorf("%s returned GraphQL errors: %w", opName, graphQLError)
+	if err := formatXChatGraphQLErrors(opName, errorResponse.Errors); err != nil {
+		return nil, err
 	}
 
 	var resp T
@@ -53,9 +60,7 @@ func decodeXChatQueryResponse[T any](body []byte, opName string) (*T, error) {
 	return &resp, nil
 }
 
-// makeXChatQueryRequest is a generic helper for XChat API GET requests that
-// pass GraphQL variables in URL query params.
-func makeXChatQueryRequest[T any](c *Client, ctx context.Context, url string, variables FormEncoder, opName string) (*T, error) {
+func (c *Client) makeXChatQueryBytes(ctx context.Context, url string, variables FormEncoder, opName string) ([]byte, error) {
 	query, err := variables.Encode()
 	if err != nil {
 		return nil, err
@@ -97,6 +102,14 @@ func makeXChatQueryRequest[T any](c *Client, ctx context.Context, url string, va
 		Int("response_bytes", len(respBody)).
 		Msg(opName + " response")
 
+	return respBody, nil
+}
+
+func makeXChatQueryRequest[T any](c *Client, ctx context.Context, url string, variables FormEncoder, opName string) (*T, error) {
+	respBody, err := c.makeXChatQueryBytes(ctx, url, variables, opName)
+	if err != nil {
+		return nil, err
+	}
 	return decodeXChatQueryResponse[T](respBody, opName)
 }
 
@@ -802,6 +815,23 @@ func (c *Client) GetUsersByIdsForXChat(ctx context.Context, variables *payload.G
 
 func (c *Client) GetConversationPage(ctx context.Context, variables *payload.GetConversationPageQueryVariables) (*response.GetConversationPageQueryResponse, error) {
 	return makeXChatQueryRequest[response.GetConversationPageQueryResponse](c, ctx, endpoints.GET_CONVERSATION_PAGE_QUERY_URL, variables, "GetConversationPage")
+}
+
+func (c *Client) GetPostById(ctx context.Context, restID string) (*response.GetPostByIdResponse, error) {
+	respBody, err := c.makeXChatQueryBytes(ctx, endpoints.GET_POST_BY_ID_QUERY_URL, payload.NewGetPostByIdQueryVariables(restID), "GetPostById")
+	if err != nil {
+		return nil, err
+	}
+	var resp response.GetPostByIdResponse
+	if err := json.Unmarshal(respBody, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Data.TweetResultByRestID.Result == nil {
+		if err := formatXChatGraphQLErrors("GetPostById", resp.Errors); err != nil {
+			return nil, err
+		}
+	}
+	return &resp, nil
 }
 
 // DeleteXChatMessageOpts contains options for deleting messages via XChat.

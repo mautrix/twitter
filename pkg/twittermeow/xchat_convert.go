@@ -10,6 +10,7 @@ import (
 	"go.mau.fi/util/variationselector"
 
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/endpoints"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
@@ -308,36 +309,63 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 		}
 
 		if att.Post != nil {
+			restID := strings.TrimSpace(ptr.Val(att.Post.RestId))
+			postURL := strings.TrimSpace(ptr.Val(att.Post.PostUrl))
+			if !isValidPostID(restID) {
+				restID = ExtractPostIDFromURL(postURL)
+			}
+			if postURL == "" && restID != "" {
+				postURL = endpoints.BASE_URL + "/i/status/" + restID
+			}
 			converted.Tweet = &types.AttachmentTweet{
-				ExpandedURL: ptr.Val(att.Post.PostUrl),
+				RestID:      restID,
+				ExpandedURL: postURL,
 			}
 		}
 
 		if att.Url != nil {
-			// URL attachments are typically cards
-			converted.Card = &types.AttachmentCard{
-				BindingValues: types.AttachmentCardBinding{
-					CardURL: types.AttachmentCardBindingValue{
-						StringValue: ptr.Val(att.Url.Url),
-					},
-					Title: types.AttachmentCardBindingValue{
-						StringValue: ptr.Val(att.Url.DisplayTitle),
-					},
-				},
+			rawURL := strings.TrimSpace(ptr.Val(att.Url.Url))
+			displayTitle := strings.TrimSpace(ptr.Val(att.Url.DisplayTitle))
+			if att.Url.BannerImageMediaHashKey == nil && displayTitle == "" {
+				if postID := extractPostMediaIDFromURL(rawURL); postID != "" {
+					converted.Tweet = &types.AttachmentTweet{
+						RestID:      postID,
+						ExpandedURL: rawURL,
+					}
+				}
 			}
-			// Store hash key for banner image download
-			if att.Url.BannerImageMediaHashKey != nil {
-				converted.URLBannerMediaHashKey = ptr.Val(att.Url.BannerImageMediaHashKey.MediaHashKey)
+			if converted.Tweet == nil {
+				converted.Card = &types.AttachmentCard{
+					BindingValues: types.AttachmentCardBinding{
+						CardURL: types.AttachmentCardBindingValue{
+							StringValue: rawURL,
+						},
+						Title: types.AttachmentCardBindingValue{
+							StringValue: ptr.Val(att.Url.DisplayTitle),
+						},
+					},
+				}
+				if att.Url.BannerImageMediaHashKey != nil {
+					converted.URLBannerMediaHashKey = ptr.Val(att.Url.BannerImageMediaHashKey.MediaHashKey)
+				}
 			}
 		}
 
 		if att.UnifiedCard != nil {
-			converted.Card = &types.AttachmentCard{
-				BindingValues: types.AttachmentCardBinding{
-					CardURL: types.AttachmentCardBindingValue{
-						StringValue: ptr.Val(att.UnifiedCard.Url),
+			rawURL := strings.TrimSpace(ptr.Val(att.UnifiedCard.Url))
+			if postID := extractPostMediaIDFromURL(rawURL); postID != "" {
+				converted.Tweet = &types.AttachmentTweet{
+					RestID:      postID,
+					ExpandedURL: rawURL,
+				}
+			} else {
+				converted.Card = &types.AttachmentCard{
+					BindingValues: types.AttachmentCardBinding{
+						CardURL: types.AttachmentCardBindingValue{
+							StringValue: rawURL,
+						},
 					},
-				},
+				}
 			}
 		}
 
@@ -346,7 +374,7 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 		switch {
 		case att.Media != nil:
 			converted.XChatKeyInfo = crypto.NewAttachmentKeyInfo(evt, mce, att.Media.AttachmentId, index)
-		case att.Url != nil:
+		case att.Url != nil && converted.Card != nil:
 			converted.XChatKeyInfo = crypto.NewAttachmentKeyInfo(evt, mce, att.Url.AttachmentId, index)
 		}
 
