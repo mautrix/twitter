@@ -12,8 +12,11 @@ type TwitterEvent interface {
 }
 
 func (*Message) isTwitterEvent()                    {}
+func (*WelcomeMessageCreate) isTwitterEvent()       {}
 func (*MessageEdit) isTwitterEvent()                {}
 func (*MessageDelete) isTwitterEvent()              {}
+func (*MessageMarkAsSpam) isTwitterEvent()          {}
+func (*MessageUnmarkAsSpam) isTwitterEvent()        {}
 func (*MessageReactionCreate) isTwitterEvent()      {}
 func (*MessageReactionDelete) isTwitterEvent()      {}
 func (*ConversationCreate) isTwitterEvent()         {}
@@ -25,6 +28,8 @@ func (*ConversationAvatarUpdate) isTwitterEvent()   {}
 func (*ConversationMetadataUpdate) isTwitterEvent() {}
 func (*ConversationNameUpdate) isTwitterEvent()     {}
 func (*ConversationRead) isTwitterEvent()           {}
+func (*DisableNotifications) isTwitterEvent()       {}
+func (*EnableNotifications) isTwitterEvent()        {}
 func (*TrustConversation) isTwitterEvent()          {}
 func (*EndAVBroadcast) isTwitterEvent()             {}
 func (*PollingError) isTwitterEvent()               {}
@@ -44,7 +49,10 @@ func (rte *RawTwitterEvent) UnmarshalJSON(data []byte) error {
 
 type twitterEventContainer struct {
 	Message                    *Message                    `json:"message,omitempty"`
+	WelcomeMessageCreate       *WelcomeMessageCreate       `json:"welcome_message_create,omitempty"`
 	MessageDelete              *MessageDelete              `json:"message_delete,omitempty"`
+	MessageMarkAsSpam          *MessageMarkAsSpam          `json:"message_mark_as_spam,omitempty"`
+	MessageUnmarkAsSpam        *MessageUnmarkAsSpam        `json:"message_unmark_as_spam,omitempty"`
 	MessageEdit                *MessageEdit                `json:"message_edit,omitempty"`
 	ReactionCreate             *MessageReactionCreate      `json:"reaction_create,omitempty"`
 	ReactionDelete             *MessageReactionDelete      `json:"reaction_delete,omitempty"`
@@ -54,12 +62,13 @@ type twitterEventContainer struct {
 	ParticipantsJoin           *ParticipantsJoin           `json:"participants_join,omitempty"`
 	ParticipantsLeave          *ParticipantsLeave          `json:"participants_leave,omitempty"`
 	ConversationAvatarUpdate   *ConversationAvatarUpdate   `json:"conversation_avatar_update,omitempty"`
-	ConversationMetadataUpdate *ConversationMetadataUpdate `json:"conversation_metadata_update,omitempty"`
+	ConversationMetadataUpdate *ConversationMetadataUpdate `json:"convo_metadata_update,omitempty"`
 	ConversationNameUpdate     *ConversationNameUpdate     `json:"conversation_name_update,omitempty"`
 	ConversationRead           *ConversationRead           `json:"conversation_read,omitempty"`
+	DisableNotifications       *DisableNotifications       `json:"disable_notifications,omitempty"`
+	EnableNotifications        *EnableNotifications        `json:"enable_notifications,omitempty"`
 	TrustConversation          *TrustConversation          `json:"trust_conversation,omitempty"`
 	EndAVBroadcast             *EndAVBroadcast             `json:"end_av_broadcast,omitempty"`
-	// DisableNotifications       *types.DisableNotifications       `json:"disable_notifications,omitempty"`
 }
 
 func (rte *RawTwitterEvent) Parse() (TwitterEvent, map[string]any, error) {
@@ -70,8 +79,14 @@ func (rte *RawTwitterEvent) Parse() (TwitterEvent, map[string]any, error) {
 	switch {
 	case tec.Message != nil:
 		return tec.Message, nil, nil
+	case tec.WelcomeMessageCreate != nil:
+		return tec.WelcomeMessageCreate, nil, nil
 	case tec.MessageDelete != nil:
 		return tec.MessageDelete, nil, nil
+	case tec.MessageMarkAsSpam != nil:
+		return tec.MessageMarkAsSpam, nil, nil
+	case tec.MessageUnmarkAsSpam != nil:
+		return tec.MessageUnmarkAsSpam, nil, nil
 	case tec.MessageEdit != nil:
 		return tec.MessageEdit, nil, nil
 	case tec.ReactionCreate != nil:
@@ -96,6 +111,10 @@ func (rte *RawTwitterEvent) Parse() (TwitterEvent, map[string]any, error) {
 		return tec.ConversationNameUpdate, nil, nil
 	case tec.ConversationRead != nil:
 		return tec.ConversationRead, nil, nil
+	case tec.DisableNotifications != nil:
+		return tec.DisableNotifications, nil, nil
+	case tec.EnableNotifications != nil:
+		return tec.EnableNotifications, nil, nil
 	case tec.TrustConversation != nil:
 		return tec.TrustConversation, nil, nil
 	case tec.EndAVBroadcast != nil:

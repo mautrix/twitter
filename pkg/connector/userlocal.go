@@ -16,6 +16,7 @@ import (
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/response"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/types"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/methods"
 )
 
 func (tc *TwitterClient) portalHasRoom(ctx context.Context, conversationID string) bool {
@@ -53,62 +54,113 @@ func (tc *TwitterClient) queueUserLocalPortalInfo(ctx context.Context, conversat
 	return success
 }
 
+func normalizeRemoteMutedUntil(t time.Time) time.Time {
+	if t.IsZero() || !t.After(time.Now()) {
+		return bridgev2.Unmuted
+	}
+	return time.UnixMilli(t.UnixMilli())
+}
+
+func isMutedForever(t time.Time) bool {
+	return !t.IsZero() && t.UnixMilli() == event.MutedForever.UnixMilli()
+}
+
+func restConversationMutedUntil(conv *types.Conversation, disabled bool) time.Time {
+	if !disabled {
+		return bridgev2.Unmuted
+	}
+	if conv != nil && conv.MuteExpirationTime != "" {
+		if exp := methods.ParseMsecTimestamp(conv.MuteExpirationTime); !exp.IsZero() {
+			if exp.After(time.Now()) {
+				return exp
+			}
+			return bridgev2.Unmuted
+		}
+	}
+	return event.MutedForever
+}
+
+func (tc *TwitterClient) queueConversationMuteChange(ctx context.Context, portalKey networkid.PortalKey, mutedUntil time.Time, ts time.Time) bool {
+	info := &bridgev2.ChatInfo{UserLocal: &bridgev2.UserLocalPortalInfo{MutedUntil: &mutedUntil}}
+	return tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
+		EventMeta: simplevent.EventMeta{
+			Type:      bridgev2.RemoteEventChatResync,
+			PortalKey: portalKey,
+			Timestamp: ts,
+		},
+		GetChatInfoFunc: func(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+			tc.expectMuteEchoUntil(ctx, portal, mutedUntil)
+			return info, nil
+		},
+	}).Success
+}
+
 func (tc *TwitterClient) handleXChatMuteChange(ctx context.Context, evt *types.XChatConversationMuteChange) bool {
 	mutedUntil := bridgev2.Unmuted
 	if evt.Muted {
 		mutedUntil = event.MutedForever
 	}
-	info := &bridgev2.ChatInfo{UserLocal: &bridgev2.UserLocalPortalInfo{MutedUntil: &mutedUntil}}
 	success := true
 	for _, conversationID := range evt.ConversationIDs {
 		if !tc.portalHasRoom(ctx, conversationID) {
 			continue
 		}
-		success = tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
-			EventMeta: simplevent.EventMeta{
-				Type:      bridgev2.RemoteEventChatResync,
-				PortalKey: tc.MakePortalKeyFromID(conversationID),
-				Timestamp: evt.Timestamp,
-			},
-			GetChatInfoFunc: func(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
-				tc.expectMuteEcho(ctx, portal, evt.Muted)
-				return info, nil
-			},
-		}).Success && success
+		success = tc.queueConversationMuteChange(ctx, tc.MakePortalKeyFromID(conversationID), mutedUntil, evt.Timestamp) && success
 	}
 	return success
 }
 
 func (tc *TwitterClient) expectMuteEcho(ctx context.Context, portal *bridgev2.Portal, muted bool) {
+	mutedUntil := bridgev2.Unmuted
+	if muted {
+		mutedUntil = event.MutedForever
+	}
+	tc.expectMuteEchoUntil(ctx, portal, mutedUntil)
+}
+
+func (tc *TwitterClient) expectMuteEchoForChatInfo(ctx context.Context, portal *bridgev2.Portal, info *bridgev2.ChatInfo) bool {
+	if info == nil || info.UserLocal == nil || info.UserLocal.MutedUntil == nil {
+		return false
+	}
+	return tc.expectMuteEchoUntil(ctx, portal, *info.UserLocal.MutedUntil)
+}
+
+func (tc *TwitterClient) expectMuteEchoUntil(ctx context.Context, portal *bridgev2.Portal, mutedUntil time.Time) bool {
+	if !portal.Bridge.Config.BridgeMute {
+		return false
+	}
+	norm := normalizeRemoteMutedUntil(mutedUntil)
 	if portal.MXID == "" {
-		if !muted {
-			return
+		if !norm.After(time.Now()) {
+			return false
 		}
 	} else if portal.Bridge.Config.MuteOnlyOnCreate {
-		return
-	} else if prevMuted, known := tc.remoteMuteState(ctx, portal); !known || prevMuted == muted {
-		return
+		return false
+	} else if prev, known := tc.remoteMuteUntil(ctx, portal); !known || normalizeRemoteMutedUntil(prev).Equal(norm) {
+		return false
 	}
 	if tc.userLogin.User.DoublePuppet(ctx) == nil {
-		return
+		return false
 	}
+	echoMuted := isMutedForever(norm)
 	tc.userLocalLock.Lock()
 	defer tc.userLocalLock.Unlock()
 	if tc.pendingMuteEchoes == nil {
 		tc.pendingMuteEchoes = make(map[networkid.PortalID][]bool)
 	}
-	tc.pendingMuteEchoes[portal.ID] = append(tc.pendingMuteEchoes[portal.ID], muted)
+	tc.pendingMuteEchoes[portal.ID] = append(tc.pendingMuteEchoes[portal.ID], echoMuted)
+	return true
 }
 
-func (tc *TwitterClient) remoteMuteState(ctx context.Context, portal *bridgev2.Portal) (muted, known bool) {
+func (tc *TwitterClient) remoteMuteUntil(ctx context.Context, portal *bridgev2.Portal) (time.Time, bool) {
 	up, err := portal.Bridge.DB.UserPortal.Get(ctx, tc.userLogin.UserLogin, portal.PortalKey)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get user portal mute state")
-		return false, false
+		return time.Time{}, false
 	} else if up == nil || up.MutedUntil.IsZero() {
-		return false, false
+		return time.Time{}, false
 	}
-	return up.MutedUntil.After(time.Now()), true
+	return up.MutedUntil, true
 }
 
 func (tc *TwitterClient) setRemoteMuteState(ctx context.Context, portal *bridgev2.Portal, muted bool) error {
@@ -118,6 +170,12 @@ func (tc *TwitterClient) setRemoteMuteState(ctx context.Context, portal *bridgev
 		update.MutedUntil = event.MutedForever
 	}
 	return portal.Bridge.DB.UserPortal.Put(ctx, update)
+}
+
+func (tc *TwitterClient) clearPendingMuteEchoes(portalID networkid.PortalID) {
+	tc.userLocalLock.Lock()
+	defer tc.userLocalLock.Unlock()
+	delete(tc.pendingMuteEchoes, portalID)
 }
 
 func (tc *TwitterClient) consumeMuteEcho(portalID networkid.PortalID, muted bool) bool {

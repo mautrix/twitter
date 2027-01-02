@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -792,6 +793,8 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 	switch e := evt.(type) {
 	case *types.Message:
 		conversationID = e.ConversationID
+	case *types.WelcomeMessageCreate:
+		conversationID = e.ConversationID
 	case *types.MessageReactionCreate:
 		conversationID = e.ConversationID
 	case *types.MessageReactionDelete:
@@ -799,6 +802,10 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 	case *types.ConversationRead:
 		conversationID = e.ConversationID
 	case *types.ConversationDelete:
+		conversationID = e.ConversationID
+	case *types.DisableNotifications:
+		conversationID = e.ConversationID
+	case *types.EnableNotifications:
 		conversationID = e.ConversationID
 	case *types.TrustConversation:
 		conversationID = e.ConversationID
@@ -859,6 +866,11 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 	switch e := evt.(type) {
 	case *types.Message:
 		return tc.handlePollingMessage(e, inbox, portalKey, portal)
+	case *types.WelcomeMessageCreate:
+		if !e.AffectsSort && (portal == nil || portal.MXID == "") {
+			return true
+		}
+		return tc.handlePollingMessage(&e.Message, inbox, portalKey, portal)
 	case *types.MessageReactionCreate:
 		reaction := (*types.MessageReaction)(e)
 		wrappedEvt := tc.wrapReaction(reaction, portalKey, bridgev2.RemoteEventReaction)
@@ -885,6 +897,17 @@ func (tc *TwitterClient) HandlePollingEvent(evt types.TwitterEvent, inbox *respo
 			},
 			OnlyForMe: true,
 		}).Success
+	case *types.DisableNotifications:
+		if portal == nil || portal.MXID == "" {
+			return true
+		}
+		mutedUntil := restConversationMutedUntil(inbox.GetConversationByID(e.ConversationID), true)
+		return tc.queueConversationMuteChange(ctx, portalKey, mutedUntil, methods.ParseMsecTimestamp(e.Time))
+	case *types.EnableNotifications:
+		if portal == nil || portal.MXID == "" {
+			return true
+		}
+		return tc.queueConversationMuteChange(ctx, portalKey, bridgev2.Unmuted, methods.ParseMsecTimestamp(e.Time))
 	case *types.TrustConversation:
 		// Conversation became trusted - update the portal
 		log.Info().
@@ -972,8 +995,18 @@ func (tc *TwitterClient) handlePollingMessage(
 				Msg("Failed to get chat info for polling message")
 			return false
 		}
+		var queuedMuteEcho atomic.Bool
+		chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, func(ctx context.Context, portal *bridgev2.Portal) bool {
+			if portal.MXID == "" && tc.expectMuteEchoForChatInfo(ctx, portal, chatInfo) {
+				queuedMuteEcho.Store(true)
+			}
+			return false
+		})
 		// FIXME this is wrong, CreateMatrixRoom should not be called manually
 		if err := portal.CreateMatrixRoom(ctx, tc.userLogin, chatInfo); err != nil {
+			if queuedMuteEcho.Load() {
+				tc.clearPendingMuteEchoes(portal.ID)
+			}
 			log.Warn().
 				Err(err).
 				Msg("Failed to create Matrix room for polling message")
@@ -1006,7 +1039,10 @@ func (tc *TwitterClient) handlePollingMessage(
 					Timestamp:    methods.ParseMsecTimestamp(evt.Time),
 					StreamOrder:  methods.ParseSnowflakeInt(msgID),
 				},
-				ChatInfo: chatInfo,
+				GetChatInfoFunc: func(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+					tc.expectMuteEchoForChatInfo(ctx, portal, chatInfo)
+					return chatInfo, nil
+				},
 			}).Success
 			if ok {
 				log.Debug().Msg("Queued polling ChatResync")

@@ -161,14 +161,56 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 	}
 
 	body.WriteString(string(charArr[cursor:]))
+	bodyHTML.WriteString(escapeHTML(string(charArr[cursor:])))
+
+	plain := strings.Builder{}
+	plain.WriteString(html.UnescapeString(body.String()))
+	hasCTAs := false
+	for _, cta := range msg.CTAs {
+		if cta.Type != "" && cta.Type != "web_url" {
+			continue
+		}
+		link := strings.TrimSpace(cta.URL)
+		if link == "" {
+			link = strings.TrimSpace(cta.TcoURL)
+		}
+		if link == "" {
+			continue
+		}
+		hasCTAs = true
+		label := html.UnescapeString(strings.TrimSpace(cta.Label))
+		if plain.Len() > 0 {
+			plain.WriteByte('\n')
+		}
+		if label != "" {
+			plain.WriteString(label)
+			plain.WriteString(": ")
+		}
+		plain.WriteString(link)
+
+		if bodyHTML.Len() > 0 {
+			bodyHTML.WriteByte('\n')
+		}
+		if isWebURL(link) {
+			display := label
+			if display == "" {
+				display = link
+			}
+			_, _ = fmt.Fprintf(&bodyHTML, `<a href="%s">%s</a>`, html.EscapeString(link), html.EscapeString(display))
+		} else if label != "" {
+			bodyHTML.WriteString(html.EscapeString(label + ": " + link))
+		} else {
+			bodyHTML.WriteString(html.EscapeString(link))
+		}
+	}
+
 	content := &event.MessageEventContent{
 		MsgType:  event.MsgText,
-		Body:     html.UnescapeString(body.String()),
+		Body:     plain.String(),
 		Mentions: &mentions,
 	}
 
-	if msg.Entities != nil {
-		bodyHTML.WriteString(escapeHTML(string(charArr[cursor:])))
+	if msg.Entities != nil || hasCTAs {
 		content.Format = event.FormatHTML
 		content.FormattedBody = strings.ReplaceAll(bodyHTML.String(), "\n", "<br>")
 	}

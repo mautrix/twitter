@@ -1259,26 +1259,32 @@ func (tc *TwitterClient) HandleMarkedUnread(ctx context.Context, msg *bridgev2.M
 }
 
 func (tc *TwitterClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) error {
-	// X only has indefinite mutes, so timed mutes stay local to Beeper.
 	muted := msg.Content.GetMuteDuration() < 0
 	if tc.consumeMuteEcho(msg.Portal.ID, muted) {
 		return nil
-	} else if remoteMuted, known := tc.remoteMuteState(ctx, msg.Portal); known && remoteMuted == muted {
-		return nil
+	} else if prevUntil, known := tc.remoteMuteUntil(ctx, msg.Portal); known {
+		if muted && isMutedForever(prevUntil) {
+			return nil
+		} else if !muted && !prevUntil.After(time.Now()) {
+			return nil
+		}
 	}
 	conversationID := ParsePortalID(msg.Portal.ID)
+	meta, _ := msg.Portal.Metadata.(*PortalMetadata)
 	var err error
-	if muted {
-		err = tc.client.MuteConversation(ctx, conversationID)
+	if meta != nil && meta.IsXChatConversation() {
+		if muted {
+			err = tc.client.MuteConversation(ctx, conversationID)
+		} else {
+			err = tc.client.UnmuteConversation(ctx, conversationID)
+		}
 	} else {
-		err = tc.client.UnmuteConversation(ctx, conversationID)
+		err = tc.client.SetRESTConversationNotifications(ctx, ConvertConversationIDToRESTAPI(conversationID), muted)
 	}
 	if err != nil {
 		return err
 	}
-	tc.userLocalLock.Lock()
-	delete(tc.pendingMuteEchoes, msg.Portal.ID)
-	tc.userLocalLock.Unlock()
+	tc.clearPendingMuteEchoes(msg.Portal.ID)
 	return tc.setRemoteMuteState(ctx, msg.Portal, muted)
 }
 
