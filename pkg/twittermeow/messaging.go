@@ -1474,6 +1474,31 @@ func (c *Client) AcceptConversation(ctx context.Context, conversationID string) 
 	return nil
 }
 
+func (c *Client) SetRESTConversationNotifications(ctx context.Context, conversationID string, muted bool) error {
+	reqURL := fmt.Sprintf(endpoints.ENABLE_NOTIFICATIONS_URL, conversationID)
+	var body []byte
+	if muted {
+		reqURL = fmt.Sprintf(endpoints.DISABLE_NOTIFICATIONS_URL, conversationID)
+		body = []byte("duration=0")
+	}
+	resp, respBody, err := c.makeAPIRequest(ctx, apiRequestOpts{
+		URL:            reqURL,
+		Method:         http.MethodPost,
+		WithClientUUID: true,
+		Referer:        endpoints.BASE_MESSAGES_URL,
+		Origin:         endpoints.BASE_URL,
+		ContentType:    types.ContentTypeForm,
+		Body:           body,
+	})
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode > 204 {
+		return fmt.Errorf("failed to update conversation notifications id=%s (status_code=%d, response_body=%s)", conversationID, resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
 // SendDirectMessage sends a message via the REST API (used for untrusted conversations)
 func (c *Client) SendDirectMessage(ctx context.Context, pl *payload.SendDirectMessagePayload) (*response.TwitterInboxData, error) {
 	if pl.RequestID == "" {

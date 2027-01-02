@@ -789,12 +789,17 @@ func (tc *TwitterClient) syncTrustedRESTGroup(ctx context.Context, conv *types.C
 	if latestMessageTS.IsZero() {
 		latestMessageTS = methods.ParseSnowflake(conv.SortEventID)
 	}
+	chatInfo := tc.conversationToChatInfo(ctx, conv, inbox)
 	result := tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
 		EventMeta: simplevent.EventMeta{
 			Type: bridgev2.RemoteEventChatResync, PortalKey: portalKey,
 			CreatePortal: true, Timestamp: latestMessageTS,
 		},
-		ChatInfo: tc.conversationToChatInfo(ctx, conv, inbox), LatestMessageTS: latestMessageTS,
+		GetChatInfoFunc: func(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+			tc.expectMuteEchoForChatInfo(ctx, portal, chatInfo)
+			return chatInfo, nil
+		},
+		LatestMessageTS:     latestMessageTS,
 		BundledBackfillData: conv,
 	})
 	if !result.Success {
@@ -838,6 +843,7 @@ func (tc *TwitterClient) syncRESTConversation(ctx context.Context, conv *types.C
 	if latestMessageTS.IsZero() {
 		latestMessageTS = methods.ParseSnowflake(conv.SortEventID)
 	}
+	chatInfo := tc.conversationToChatInfo(ctx, conv, inbox)
 	result := tc.userLogin.QueueRemoteEvent(&simplevent.ChatResync{
 		EventMeta: simplevent.EventMeta{
 			Type:         bridgev2.RemoteEventChatResync,
@@ -845,7 +851,10 @@ func (tc *TwitterClient) syncRESTConversation(ctx context.Context, conv *types.C
 			CreatePortal: true,
 			Timestamp:    latestMessageTS,
 		},
-		ChatInfo:            tc.conversationToChatInfo(ctx, conv, inbox),
+		GetChatInfoFunc: func(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+			tc.expectMuteEchoForChatInfo(ctx, portal, chatInfo)
+			return chatInfo, nil
+		},
 		LatestMessageTS:     latestMessageTS,
 		BundledBackfillData: conv,
 	})
@@ -912,6 +921,8 @@ func (tc *TwitterClient) conversationToChatInfo(ctx context.Context, conv *types
 		info.Type = ptr.Ptr(database.RoomTypeDM)
 		tc.applySelfDMNameAndAvatar(ctx, conv.ConversationID, info, nil, inbox)
 	}
+	mutedUntil := restConversationMutedUntil(conv, conv.NotificationsDisabled)
+	info.UserLocal = &bridgev2.UserLocalPortalInfo{MutedUntil: &mutedUntil}
 
 	return info
 }

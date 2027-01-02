@@ -6,20 +6,28 @@ import (
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 )
 
+type MessageCTA struct {
+	Type   string `json:"type,omitempty"`
+	Label  string `json:"label,omitempty"`
+	URL    string `json:"url,omitempty"`
+	TcoURL string `json:"tco_url,omitempty"`
+}
+
 type MessageData struct {
-	ID                     string      `json:"id,omitempty"`
-	Time                   string      `json:"time,omitempty"`
-	RecipientID            string      `json:"recipient_id,omitempty"`
-	SenderID               string      `json:"sender_id,omitempty"`
-	Text                   string      `json:"text,omitempty"`
-	Entities               *Entities   `json:"entities,omitempty"`
-	Attachment             *Attachment `json:"attachment,omitempty"`
-	ReplyData              ReplyData   `json:"reply_data,omitempty"`
-	EditCount              int         `json:"edit_count,omitempty"`
-	Forwarded              bool        `json:"-"`
-	ForwardedText          string      `json:"-"`
-	ForwardedEntities      *Entities   `json:"-"`
-	ConversationKeyVersion string      `json:"conversation_key_version,omitempty"`
+	ID                     string       `json:"id,omitempty"`
+	Time                   string       `json:"time,omitempty"`
+	RecipientID            string       `json:"recipient_id,omitempty"`
+	SenderID               string       `json:"sender_id,omitempty"`
+	Text                   string       `json:"text,omitempty"`
+	Entities               *Entities    `json:"entities,omitempty"`
+	Attachment             *Attachment  `json:"attachment,omitempty"`
+	CTAs                   []MessageCTA `json:"ctas,omitempty"`
+	ReplyData              ReplyData    `json:"reply_data,omitempty"`
+	EditCount              int          `json:"edit_count,omitempty"`
+	Forwarded              bool         `json:"-"`
+	ForwardedText          string       `json:"-"`
+	ForwardedEntities      *Entities    `json:"-"`
+	ConversationKeyVersion string       `json:"conversation_key_version,omitempty"`
 
 	// Attachments holds the ordered attachments from XChat messages.
 	// Attachment is kept for compatibility with legacy REST messages.
@@ -61,11 +69,17 @@ type Message struct {
 	ConversationID         string            `json:"conversation_id,omitempty"`
 	Trusted                *bool             `json:"trusted,omitempty"`
 	ConversationKeyVersion string            `json:"conversation_key_version,omitempty"`
+	MarkedAsSpam           bool              `json:"marked_as_spam,omitempty"`
 	MessageData            MessageData       `json:"message_data,omitempty"`
 	MessageReactions       []MessageReaction `json:"message_reactions,omitempty"`
 }
 
 type MessageEdit Message
+
+type WelcomeMessageCreate struct {
+	Message
+	WelcomeMessageID string `json:"welcome_message_id,omitempty"`
+}
 
 type ReplyData struct {
 	ID          string `json:"id,omitempty"`
@@ -115,6 +129,15 @@ type ConversationMetadataUpdate struct {
 	AffectsSort    bool   `json:"affects_sort,omitempty"`
 	ConversationID string `json:"conversation_id,omitempty"`
 }
+
+type DisableNotifications struct {
+	ID             string `json:"id,omitempty"`
+	Time           string `json:"time,omitempty"`
+	AffectsSort    bool   `json:"affects_sort,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+}
+
+type EnableNotifications DisableNotifications
 
 type ConversationCreate struct {
 	ID             string `json:"id,omitempty"`
@@ -188,6 +211,7 @@ type Conversation struct {
 	Participants                 []Participant    `json:"participants,omitempty"`
 	NSFW                         bool             `json:"nsfw,omitempty"`
 	NotificationsDisabled        bool             `json:"notifications_disabled,omitempty"`
+	MuteExpirationTime           string           `json:"mute_expiration_time,omitempty"`
 	MentionNotificationsDisabled bool             `json:"mention_notifications_disabled,omitempty"`
 	LastReadEventID              string           `json:"last_read_event_id,omitempty"`
 	ReadOnly                     bool             `json:"read_only,omitempty"`
@@ -229,6 +253,16 @@ type MessagesDeleted struct {
 	MessageID            string `json:"message_id,omitempty"`
 	MessageCreateEventID string `json:"message_create_event_id,omitempty"`
 }
+
+type MessageMarkAsSpam struct {
+	ID             string            `json:"id,omitempty"`
+	Time           string            `json:"time,omitempty"`
+	AffectsSort    bool              `json:"affects_sort,omitempty"`
+	ConversationID string            `json:"conversation_id,omitempty"`
+	Messages       []MessagesDeleted `json:"messages,omitempty"`
+}
+
+type MessageUnmarkAsSpam MessageMarkAsSpam
 
 type TrustConversation struct {
 	ID             string `json:"id,omitempty"`

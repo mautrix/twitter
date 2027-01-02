@@ -26,6 +26,8 @@ const (
 	TRUSTED_INBOX_TIMELINE_URL         = BASE_URL + "/i/api/1.1/dm/inbox_timeline/trusted.json"
 	ACCEPT_CONVERSATION_URL            = BASE_URL + "/i/api/1.1/dm/conversation/%s/accept.json"
 	CONVERSATION_MARK_READ_URL         = BASE_URL + "/i/api/1.1/dm/conversation/%s/mark_read.json"
+	DISABLE_NOTIFICATIONS_URL          = BASE_URL + "/i/api/1.1/dm/conversation/%s/disable_notifications.json"
+	ENABLE_NOTIFICATIONS_URL           = BASE_URL + "/i/api/1.1/dm/conversation/%s/enable_notifications.json"
 	GRAPHQL_MESSAGE_DELETION_MUTATION  = BASE_URL + "/i/api/graphql/BJ6DtxA2llfjnRoRjaiIiw/DMMessageDeleteMutation"
 	SEARCH_TYPEAHEAD_URL               = BASE_URL + "/i/api/1.1/search/typeahead.json"
 	DM_PERMISSIONS_URL                 = BASE_URL + "/i/api/1.1/dm/permissions.json"

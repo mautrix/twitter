@@ -55,6 +55,8 @@ func (data *TwitterInboxData) SortedMessages(ctx context.Context) map[string][]*
 		switch evt := entry.ParseWithErrorLog(log).(type) {
 		case *types.Message:
 			conversations[evt.ConversationID] = append(conversations[evt.ConversationID], evt)
+		case *types.WelcomeMessageCreate:
+			conversations[evt.ConversationID] = append(conversations[evt.ConversationID], &evt.Message)
 		}
 	}
 	for _, conv := range conversations {
