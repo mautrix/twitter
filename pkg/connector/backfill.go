@@ -142,7 +142,7 @@ func (tc *TwitterClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 		count = 50
 	}
 
-	parsed, err := tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, minSeqID, count, nil, false)
+	parsed, err := tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, minSeqID, "", count, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func (tc *TwitterClient) fetchXChatForwardCatchup(ctx context.Context, conversat
 		MaxMessages: count,
 		MaxPages:    maxPages,
 	}, func(ctx context.Context, cursor string, pageSize int) (*parsedXChatPage, error) {
-		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage, true)
+		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, "", pageSize, fetchParams.AnchorMessage, true)
 	})
 	dedupeUndecryptableNotices(ctx, fetchParams.Portal, resp)
 	return resp, err
@@ -231,7 +231,7 @@ func (tc *TwitterClient) fetchXChatForwardCatchup(ctx context.Context, conversat
 // fetchCompleteXChatForwardCatchup is used for automatic gap repair. Unlike a
 // user-requested catch-up batch, it must reach the anchor (or exhaust remote
 // history) before the conversation can be marked caught up.
-func (tc *TwitterClient) fetchCompleteXChatForwardCatchup(ctx context.Context, conversationID string, fetchParams bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+func (tc *TwitterClient) fetchCompleteXChatForwardCatchup(ctx context.Context, conversationID, maxSeqID string, fetchParams bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
 	pageSize := fetchParams.Count
 	if pageSize <= 0 {
 		pageSize = 50
@@ -240,7 +240,7 @@ func (tc *TwitterClient) fetchCompleteXChatForwardCatchup(ctx context.Context, c
 		PageSize:        pageSize,
 		RequireComplete: true,
 	}, func(ctx context.Context, cursor string, pageSize int) (*parsedXChatPage, error) {
-		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage, true)
+		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, maxSeqID, pageSize, fetchParams.AnchorMessage, true)
 	})
 	dedupeUndecryptableNotices(ctx, fetchParams.Portal, resp)
 	return resp, err
@@ -434,7 +434,19 @@ func normalizeXChatBackfillEventConversation(evt *payload.MessageEvent, conversa
 	return eventConversationID == conversationID
 }
 
-func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Portal, conversationID, minSeqID string, count int, anchor *database.Message, forward bool) (*parsedXChatPage, error) {
+func isMessageAlreadyBridged(ctx context.Context, portal *bridgev2.Portal, msgID networkid.MessageID) bool {
+	if portal == nil || portal.Bridge == nil || portal.Bridge.DB == nil || portal.Bridge.DB.Message == nil {
+		return false
+	}
+	existingMsg, err := portal.Bridge.DB.Message.GetFirstPartByID(ctx, portal.Receiver, msgID)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Str("message_id", string(msgID)).Msg("Failed to check for existing message")
+		return false
+	}
+	return existingMsg != nil
+}
+
+func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Portal, conversationID, minSeqID, maxSeqID string, count int, anchor *database.Message, forward bool) (*parsedXChatPage, error) {
 	settings := payload.DefaultGetConversationPageQuerySettings()
 	if count < settings.ConversationEventLimit {
 		settings.ConversationEventLimit = count
@@ -532,10 +544,23 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 			continue
 		}
 
+		seqID := ptr.Val(evt.SequenceId)
+		if maxSeqID != "" && seqID != "" && compareIntStrings(seqID, maxSeqID) >= 0 {
+			continue
+		}
+		if anchor != nil && seqID != "" {
+			evtTS := methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
+			if !evtTS.IsZero() && (MakeMessageID(seqID) == anchor.ID || evtTS.Before(anchor.Timestamp)) {
+				continue
+			}
+			if isMessageAlreadyBridged(ctx, portal, MakeMessageID(seqID)) {
+				continue
+			}
+		}
+
 		msg, ts, streamOrder, skipReason := tc.decodeXChatMessageCreateForBackfill(ctx, conversationID, evt)
 		if skipReason == xchatSkipReasonNewEncryption {
 			skipReasonCounts[skipReason]++
-			seqID := ptr.Val(evt.SequenceId)
 			ts = methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
 			if seqID == "" || anchor != nil && (MakeMessageID(seqID) == anchor.ID || ts.Before(anchor.Timestamp)) {
 				continue
